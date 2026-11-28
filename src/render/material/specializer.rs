@@ -182,6 +182,7 @@ impl SpecializedPointCloudPipeline for PointCloudMaterialPipelineSpecializer {
                 key,
             )?
         {
+            // if the specialize returned false, skip this render
             return Ok(None);
         }
 

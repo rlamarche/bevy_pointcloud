@@ -32,7 +32,6 @@ use bevy::{
         erased_render_asset::ErasedRenderAssets,
         mesh::{allocator::MeshAllocator, RenderMesh},
         render_asset::RenderAssets,
-        sync_world::MainEntity,
         view::{
             ExtractedView, RenderShadowMapVisibleEntities, RenderVisibleEntities,
             RetainedViewEntity,
