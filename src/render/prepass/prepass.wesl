@@ -3,7 +3,11 @@ import bevy_pbr::render::{
     prepass_bindings,
     skinning,
     mesh_view_bindings::view,
-    view_transformations::{position_world_to_prev_view, position_world_to_view}
+    view_transformations::{
+        position_view_to_clip,
+        position_world_to_prev_view,
+        position_world_to_view
+    }
 };
 
 @if(PREPASS_FRAGMENT)
@@ -72,6 +76,7 @@ fn vertex(shape: ShapeInput, vertex: InstanceInput) -> VertexOutput {
     var clip_position: vec4<f32>;
     var world_position: vec3<f32>;
     var world_normal: vec3<f32>;
+    var view_position: vec3<f32>;
 
     @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
         let pos = pointcloud_functions::compute_point_vertex_positions_normal(
@@ -87,6 +92,7 @@ fn vertex(shape: ShapeInput, vertex: InstanceInput) -> VertexOutput {
         clip_position = pos.clip_position;
         world_position = pos.world_position;
         world_normal = pos.world_normal;
+        view_position = pos.view_position;
     } @else {
         let pos = pointcloud_functions::compute_point_vertex_positions(
                 point_view_position,
@@ -99,10 +105,25 @@ fn vertex(shape: ShapeInput, vertex: InstanceInput) -> VertexOutput {
             );
         clip_position = pos.clip_position;
         world_position = pos.world_position;
+        view_position = pos.view_position;
     }
 
     out.position = clip_position;
     out.world_position = vec4<f32>(world_position, 1.0);
+
+    // TODO: move this in a custom vertex shader for each material
+    // TODO: testing VIEW_PROJECTION_ORTHOGRAPHIC to disable when shadow map, this is not the good solution.
+    @if(WEIGHTED_SPLATS_ENABLED && !VIEW_PROJECTION_ORTHOGRAPHIC) {
+        let original_depth = clip_position.w;
+
+        if original_depth > 0.0 {
+            let adjust = 1.0 + (2.0 * radius) / original_depth;
+
+            view_position *= adjust;
+            // out.view_position = view_position;
+            out.position = position_view_to_clip(view_position);
+        }
+    }
 
     @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
         out.unclipped_depth = out.position.z;

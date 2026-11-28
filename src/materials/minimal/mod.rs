@@ -13,7 +13,7 @@ use bevy::{
         },
         texture::GpuImage,
     },
-    shader::{load_shader_library, ShaderRef},
+    shader::{load_shader_library, ShaderDefVal, ShaderRef},
 };
 use bitflags::bitflags;
 use strum::{EnumIter, FromRepr};
@@ -288,9 +288,18 @@ impl PointCloudMaterial for MinimalPointCloudMaterial {
         let weighted_splats_enabled = material_key.weighted_splats_enabled();
         let edl_enabled = settings_key.edl_enabled();
 
+        let is_prepass = descriptor
+            .vertex
+            .shader_defs
+            .iter()
+            .any(|d| matches!(d, ShaderDefVal::Bool(name, true) if name == "PREPASS_PIPELINE"));
+
         let should_render = match key.pass {
             None => {
-                !matches!(render_mode, RenderMode::XRay) && !weighted_splats_enabled && !edl_enabled
+                is_prepass
+                    || !matches!(render_mode, RenderMode::XRay)
+                        && !weighted_splats_enabled
+                        && !edl_enabled
             }
             Some(MinimalPasses::Depth) | Some(MinimalPasses::Attribute) => {
                 matches!(render_mode, RenderMode::Normal)

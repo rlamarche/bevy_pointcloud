@@ -448,14 +448,17 @@ impl SpecializedPointCloudPipeline for PrepassPipelineSpecializer {
         // break the prepass but be fine in the main pass.
         // Since this api is pretty low-level it doesn't matter that much, but it is a potential
         // issue.
-        if let Some(specialize) = self.properties.user_specialize {
-            specialize(
+        if let Some(specialize) = self.properties.user_specialize
+            && !specialize(
                 &self.pipeline.material_pipeline,
                 &mut descriptor,
                 splat_layout,
                 instance_layout,
                 key,
-            )?;
+            )?
+        {
+            // if the specialize returned false, skip this render
+            return Ok(None);
         }
 
         Ok(Some(descriptor))
