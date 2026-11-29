@@ -92,7 +92,7 @@ impl OctreeTopology {
             depth: 0,
             offset: None,
             data,
-            chunk: None,
+            chunk_handle: None,
         });
 
         self.root = Some(id);
@@ -149,7 +149,7 @@ impl OctreeTopology {
             depth: parent_depth + 1,
             offset: None,
             data,
-            chunk: None,
+            chunk_handle: None,
         });
 
         // Update parent relationships
@@ -187,7 +187,7 @@ impl<'a> Iterator for OctreeChunksIterator<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(current_id) = self.queue.pop_front() {
             if let Some(node) = self.topology.get_node(current_id)
-                && node.chunk.is_some()
+                && node.chunk_handle.is_some()
             {
                 for i in node.children_mask.iter_one_bits() {
                     let child_id = node.children[i as usize];

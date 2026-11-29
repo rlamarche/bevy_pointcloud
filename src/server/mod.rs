@@ -2,6 +2,7 @@ mod byte_source;
 mod eviction;
 mod infos;
 mod octree_loader;
+mod resources;
 mod task;
 
 use std::{
@@ -11,21 +12,21 @@ use std::{
 
 use bevy::{
     app::{Plugin, PostUpdate},
-    asset::{AssetHandleProvider, AssetId, Assets, Handle},
-    camera::visibility::VisibilitySystems,
+    asset::{AssetEventSystems, AssetHandleProvider, AssetId, Assets, Handle},
     ecs::{
         error::BevyError,
         resource::Resource,
         schedule::{IntoScheduleConfigs, SystemSet},
-        system::{Commands, Res, ResMut},
+        system::{Commands, Query, Res, ResMut},
         world::FromWorld,
     },
-    log::{error, info},
+    log::{debug, error, info, warn},
     mesh::{Mesh, Mesh3d},
     platform::{collections::HashMap, sync::RwLock},
     prelude::{Deref, DerefMut},
     reflect::Reflect,
     tasks::IoTaskPool,
+    time::{Real, Time},
 };
 use crossbeam_channel::{Receiver, Sender};
 use priority_queue::PriorityQueue;
@@ -33,13 +34,14 @@ use thiserror::Error;
 
 use crate::{
     NodeId, PointCloud, PointCloudChunk, PointCloudInstances, PointCloudNode, PointCloudNodeKey,
-    PointCloudNodeStatus, PointCloudVisibilitySystems,
+    PointCloudNodeStatus, PointCloudVisibilitySystems, VisiblePointCloudOctreeEntities,
 };
 
 pub use byte_source::*;
 pub use eviction::*;
 use infos::*;
 pub use octree_loader::*;
+pub use resources::*;
 pub use task::*;
 
 /// A system set where commands accumulated when handling point cloud events are applied to the
@@ -63,16 +65,23 @@ impl Plugin for PointCloudServerPlugin {
             .init_resource::<PointCloudTotalSize>()
             .init_resource::<PointCloudLoadTasks>()
             .init_resource::<PointCloudTracking>()
+            .init_resource::<GpuUploadQueue>()
+            .init_resource::<GpuEvictionQueue>()
             .configure_sets(
                 PostUpdate,
-                // [`VisibilitySystems::CheckVisibility`] needs Aabb to do frustum culling
-                PointCloudServerSystems.before(VisibilitySystems::CheckVisibility),
+                // TODO: after [`VisibilitySystems::CheckVisibility`] or before [`AssetEventSystems`]
+                // If before [`AssetEventSystems`], [`check_entities_needing_specialization`] will detect in the same frame the changed chunk's assets.
+                PointCloudServerSystems.before(AssetEventSystems),
+                // If after [`VisibilitySystems::CheckVisibility`], [`update_gpu_upload_and_evict_queues`] will work with more up to date data.
+                // .after(VisibilitySystems::CheckVisibility),
             )
             .add_systems(
                 PostUpdate,
                 (
+                    handle_internal_point_cloud_events
+                        .before(PointCloudVisibilitySystems::CheckPointCloudNodesVisibility),
                     cleanup_loaders,
-                    (handle_internal_point_cloud_events, load_chunk_meshes)
+                    (update_gpu_upload_and_evict_queues, load_evict_chunk_meshes)
                         .chain()
                         .in_set(PointCloudServerSystems),
                     process_point_cloud_load_tasks
@@ -235,7 +244,6 @@ impl PointCloudServer {
         Ok(())
     }
 
-    /// TODO: make possible to patch the point count
     fn load_chunk(
         &mut self,
         asset_id: AssetId<PointCloud>,
@@ -481,24 +489,145 @@ pub struct PointCloudEvictionQueue {
     pub eviction_queue: PriorityQueue<PointCloudNodeKey, Reverse<u128>>,
 }
 
+/// Compute the GPU upload queue
+pub fn update_gpu_upload_and_evict_queues(
+    mut views: Query<&VisiblePointCloudOctreeEntities>,
+    mut gpu_upload_queue: ResMut<GpuUploadQueue>,
+    mut gpu_eviction_queue: ResMut<GpuEvictionQueue>,
+    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
+    time: Res<Time<Real>>,
+) {
+    // Never clear the eviction queue because it store the last visible timestamp.
+    // But clear the upload queue each frame.
+    gpu_upload_queue.clear();
+
+    let now_elapsed = time.elapsed().as_millis();
+
+    for visible_point_cloud_octree_entities in &mut views {
+        for point_cloud_entity in visible_point_cloud_octree_entities.entities.values() {
+            for node_entity in &point_cloud_entity.node_entities {
+                if let Some(chunk_id) = node_entity.chunk_id
+                    && let Some(chunk) = point_cloud_chunks.get(chunk_id)
+                {
+                    if chunk.mesh.is_some() && chunk.mesh_handle.is_none() {
+                        gpu_upload_queue.push_or_upgrade(
+                            (point_cloud_entity.asset_id, chunk_id).into(),
+                            node_entity.weight,
+                            now_elapsed,
+                        );
+                    }
+                    if chunk.mesh_handle.is_some() {
+                        gpu_eviction_queue.record_visible_node(
+                            (point_cloud_entity.asset_id, chunk_id).into(),
+                            now_elapsed,
+                            node_entity.weight,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Loads the chunk's meshes in the meshes asset, so later in the GPU.
 /// Then add [`Mesh3d`] to all chunks using it.
-fn load_chunk_meshes(
+fn load_evict_chunk_meshes(
+    settings: Res<PointCloudServerSettings>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut chunks: ResMut<Assets<PointCloudChunk>>,
-    point_cloud_instances: Res<PointCloudInstances>,
+    mut point_cloud_chunks: ResMut<Assets<PointCloudChunk>>,
     mut point_cloud_total_size: ResMut<PointCloudTotalSize>,
-    mut tracking: ResMut<PointCloudTracking>,
+    mut gpu_upload_queue: ResMut<GpuUploadQueue>,
+    mut gpu_eviction_queue: ResMut<GpuEvictionQueue>,
+    point_cloud_instances: Res<PointCloudInstances>,
     mut commands: Commands,
 ) {
-    for (key, mesh) in tracking.loaded_chunks.drain(..) {
-        let Some(mut chunk) = chunks.get_mut(key.chunk_id) else {
+    // get next candidate to upload to the gpu memory
+    while let Some((key, upload_priority)) = gpu_upload_queue.pop_highest_priority() {
+        let Some(chunk) = point_cloud_chunks.get(key.chunk_id) else {
             continue;
         };
+        if chunk.mesh_handle.is_some() {
+            warn!("Chunk in gpu upload queue is already uploaded.");
+            // Don't try to allocate an already allocated mesh, but update the total size.
+            point_cloud_total_size.total_size -= chunk.vertex_buffer_size;
+            continue;
+        }
+        if chunk.mesh.is_none() {
+            // don't try to allocate a missing mesh
+            warn!("Chunk in gpu upload queue has no mesh.");
+            continue;
+        };
+
+        let vertex_buffer_size = chunk.vertex_buffer_size;
+
+        // check if there will be enough memory budget in the future
+        while point_cloud_total_size.total_size + vertex_buffer_size > settings.max_size {
+            // If the available memory budget is not enough, we will deallocate already allocated
+            // chunks from GPU memory until the weight is greater or equal.
+            if let Some((key, _)) =
+                gpu_eviction_queue.pop_eviction_candidate_if(|_, eviction_priority| {
+                    if eviction_priority.last_seen_elapsed < upload_priority.last_seen_elapsed {
+                        debug!(
+                            "Evicting because last_seen_elapsed {} < {}",
+                            eviction_priority.last_seen_elapsed, upload_priority.last_seen_elapsed
+                        );
+                        true
+                    } else if eviction_priority.weight < upload_priority.weight {
+                        debug!(
+                            "Evicting because weight {} < {}",
+                            eviction_priority.weight, upload_priority.weight
+                        );
+                        true
+                    } else {
+                        debug!(
+                            "Stop evicting because weight {} >= {}",
+                            eviction_priority.weight, upload_priority.weight
+                        );
+                        false
+                    }
+                })
+            {
+                // Get the chunk we will de-alloacate from gpu.
+                let Some(mut deallocating_chunk) = point_cloud_chunks.get_mut(key.chunk_id) else {
+                    warn!("Deallocating chunk is missing");
+                    continue;
+                };
+
+                // Take the mesh handle.
+                if deallocating_chunk.mesh_handle.take().is_some() {
+                    // We are not responsible if the user stores mesh handles elsewhere.
+                    point_cloud_total_size.total_size -= deallocating_chunk.vertex_buffer_size;
+                    debug!("Deallocated chunk {:?}", key.id);
+                }
+            } else {
+                break;
+            }
+        }
+
+        // Skip if there is not enough memory at the end.
+        if point_cloud_total_size.total_size + vertex_buffer_size > settings.max_size {
+            debug!("Not enough memory to load more chunks.");
+            break;
+        }
+
+        let Some(mut chunk) = point_cloud_chunks.get_mut(key.chunk_id) else {
+            warn!("Chunk is missing");
+            continue;
+        };
+        let Some(mesh) = chunk.mesh.as_ref() else {
+            warn!("Mesh is missing");
+            continue;
+        };
+
+        // Upload the chunk to the gpu memory by adding it to the meshes, store the handle with the chunk.
         let mesh_handle = meshes.add(mesh.clone());
-        point_cloud_total_size.total_size += chunk.vertex_buffer_size;
 
         chunk.mesh_handle = Some(mesh_handle.clone());
+
+        // update the total size (future and now)
+        point_cloud_total_size.total_size += chunk.vertex_buffer_size;
+
+        debug!("Allocated chunk {:?}", key.id);
 
         // Spawn [`Mesh3d`] entity only for the root chunk, so we have a
         // [`RenderMeshInstanceCpu`] or [`RenderMeshInstanceGpu`] available later.

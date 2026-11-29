@@ -1,8 +1,22 @@
 use bevy::{
-    core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d}, ecs::{query::Has, system::{Query, Res, ResMut}}, log::{info, warn}, material::{AlphaMode, OpaqueRendererMethod, RenderPhaseType}, pbr::{
-        MeshInputUniform, MeshUniform, RenderMeshInstances, ScreenSpaceTransmission, Transmissive3d, get_mesh_instance_world_from_local,
-    }, render::{
-        batching::gpu_preprocessing::BatchedInstanceBuffers, erased_render_asset::ErasedRenderAssets, mesh::{RenderMesh, allocator::MeshAllocator}, render_asset::RenderAssets, render_phase::{PhaseItemExtraIndex, ViewSortedRenderPhases}, view::{ExtractedView, RenderVisibleEntities},
+    core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d},
+    ecs::{
+        query::Has,
+        system::{Query, Res, ResMut},
+    },
+    log::{info, warn},
+    material::{AlphaMode, OpaqueRendererMethod, RenderPhaseType},
+    pbr::{
+        get_mesh_instance_world_from_local, MeshInputUniform, MeshUniform, RenderMeshInstances,
+        ScreenSpaceTransmission, Transmissive3d,
+    },
+    render::{
+        batching::gpu_preprocessing::BatchedInstanceBuffers,
+        erased_render_asset::ErasedRenderAssets,
+        mesh::{allocator::MeshAllocator, RenderMesh},
+        render_asset::RenderAssets,
+        render_phase::{PhaseItemExtraIndex, ViewSortedRenderPhases},
+        view::{ExtractedView, RenderVisibleEntities},
     },
 };
 
@@ -48,7 +62,9 @@ pub fn queue_material_meshes(
     specialized_material_pipeline_cache: ResMut<SpecializedPointCloudMaterialPipelineCache>,
     dirty_specializations: Res<PointCloudDirtySpecializations>,
 ) {
-    for (view, visible_entities, mut render_visible_point_cloud_entities, has_transmission) in &mut views {
+    for (view, visible_entities, mut render_visible_point_cloud_entities, has_transmission) in
+        &mut views
+    {
         let (
             Some(opaque_phase),
             Some(alpha_mask_phase),

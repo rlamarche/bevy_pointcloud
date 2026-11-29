@@ -27,9 +27,9 @@ use crate::{
         budget::PointCloudPointBudget, heap_guard::HeapGuard, stack::StackedPointCloudNodeEntity,
     },
     CameraView, GlobalVisiblePointCloudChunks, GlobalVisiblePointCloudNodes, PointCloud,
-    PointCloud3d, PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks, PointCloudTopology,
-    PointCloudVisibilitySettings, ScreenPixelRadiusFilter, SkipPointCloudVisibility,
-    VisiblePointCloudFlatEntities, VisiblePointCloudOctreeEntities,
+    PointCloud3d, PointCloudChunk, PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks,
+    PointCloudTopology, PointCloudVisibilitySettings, ScreenPixelRadiusFilter,
+    SkipPointCloudVisibility, VisiblePointCloudFlatEntities, VisiblePointCloudOctreeEntities,
 };
 
 #[derive(Component, Clone, Debug, Default, Reflect)]
@@ -94,6 +94,7 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
     _global_visible_point_cloud_nodes: ResMut<GlobalVisiblePointCloudNodes>,
     mut global_visible_point_cloud_chunks: ResMut<GlobalVisiblePointCloudChunks>,
     point_cloud_instances: Res<PointCloudInstances>,
+    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
     shadow_map_config: Res<DirectionalLightShadowMap>,
 ) {
     // for each view
@@ -320,6 +321,12 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
                             && let Some(&chunk_entity) = chunk_instance.get(&chunk_id)
                         {
                             node_entity.entity = Some(chunk_entity);
+                            if let Some(chunk) = point_cloud_chunks.get(chunk_id)
+                                && let Some(mesh_handle) = chunk.mesh_handle.as_ref()
+                            {
+                                node_entity.mesh_asset_id = Some(mesh_handle.id());
+                            }
+
                             global_visible_point_cloud_chunks.add_visible_chunk(
                                 *entity,
                                 chunk_entity,

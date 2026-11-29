@@ -271,7 +271,7 @@ pub fn spawn_point_cloud_chunks(
         node_to_entity.reserve(octree.nodes.len());
 
         for node in octree.iter_loaded_chunks() {
-            if let Some(chunk_handle) = &node.chunk {
+            if let Some(chunk_handle) = &node.chunk_handle {
                 // Link to the chunk to its parent chunk if any, and always to the point cloud
                 let chunk_entity = if let Some(parent_id) = node.parent_id
                     && let Some(&parent_entity) = node_to_entity.get(&parent_id)
@@ -413,16 +413,16 @@ mod tests {
 
     fn flat_cloud(app: &mut App) -> Handle<PointCloud> {
         let world = app.world_mut();
-        let mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(Mesh::new(PrimitiveTopology::PointList, Default::default()));
+        let mesh = Mesh::new(PrimitiveTopology::PointList, Default::default());
+        let mesh_handle = world.resource_mut::<Assets<Mesh>>().add(mesh.clone());
         let aabb = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
         let chunk = world
             .resource_mut::<Assets<PointCloudChunk>>()
             .add(PointCloudChunk {
                 topology: PointCloudChunkTopology::Flat,
                 point_count: 0,
-                mesh_handle: Some(mesh),
+                mesh: Some(mesh),
+                mesh_handle: Some(mesh_handle),
                 aabb: Some(aabb),
                 vertex_buffer_size: 0,
             });
@@ -463,9 +463,8 @@ mod tests {
     /// Builds an octree point cloud with two chunks: a root (depth 0) and one child.
     fn octree_cloud(app: &mut App) -> Handle<PointCloud> {
         let world = app.world_mut();
-        let mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(Mesh::new(PrimitiveTopology::PointList, Default::default()));
+        let mesh = Mesh::new(PrimitiveTopology::PointList, Default::default());
+        let mesh_handle = world.resource_mut::<Assets<Mesh>>().add(mesh.clone());
         let aabb = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
 
         let mut point_cloud = PointCloud::new_octree();
@@ -509,12 +508,13 @@ mod tests {
                     offset: None,
                 }),
                 point_count: 0,
-                mesh_handle: Some(mesh),
+                mesh: Some(mesh),
+                mesh_handle: Some(mesh_handle),
                 aabb: Some(aabb),
                 vertex_buffer_size: 0,
             });
 
-        root_node.chunk = Some(root_chunk);
+        root_node.chunk_handle = Some(root_chunk);
 
         let child_node = octree.get_node_mut(child_id).unwrap();
 
@@ -530,12 +530,13 @@ mod tests {
                     offset: None,
                 }),
                 point_count: 0,
+                mesh: None,
                 mesh_handle: None,
                 aabb: Some(aabb),
                 vertex_buffer_size: 0,
             });
 
-        child_node.chunk = Some(child_chunk);
+        child_node.chunk_handle = Some(child_chunk);
 
         world.resource_mut::<Assets<PointCloud>>().add(point_cloud)
     }

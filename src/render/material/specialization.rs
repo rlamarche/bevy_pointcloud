@@ -5,7 +5,7 @@ use std::{
 };
 
 use bevy::{
-    asset::prelude::AssetChanged,
+    asset::{prelude::AssetChanged, Assets},
     core_pipeline::core_3d::Transparent3d,
     ecs::{
         entity::{Entity, EntityHashSet},
@@ -54,7 +54,8 @@ use crate::{
         RenderPointCloudMaterialInstances, SpecializedPointCloudMaterialPipelineCache,
         SpecializedPointCloudPipelines, SplatPipelineKey,
     },
-    PointCloud3d, PointCloudChunk3d, PointCloudMaterial3d, PointCloudTopologyKind, SplatSettings,
+    PointCloud3d, PointCloudChunk, PointCloudChunk3d, PointCloudMaterial3d, PointCloudTopologyKind,
+    SplatSettings,
 };
 
 pub fn clear_entities_needing_specialization_removed<M: PointCloudMaterial>(
@@ -67,7 +68,7 @@ pub fn clear_entities_needing_specialization_removed<M: PointCloudMaterial>(
 /// specialization and adds them to the [`EntitiesNeedingSpecialization`] list.
 pub fn check_entities_needing_specialization<M>(
     needs_specialization: Query<
-        (Entity, Option<&Children>),
+        (Entity, Option<&PointCloudChunk3d>, Option<&Children>),
         (
             Or<(
                 Changed<PointCloud3d>,
@@ -81,16 +82,19 @@ pub fn check_entities_needing_specialization<M>(
         ),
     >,
     chunks_needing_specialization: Query<
-        Entity,
+        (Entity, &PointCloudChunk3d),
         (
             Or<(Changed<PointCloudChunk3d>, AssetChanged<PointCloudChunk3d>)>,
             With<PointCloudChunk3d>,
         ),
     >,
-    mut par_local: Local<Parallel<Vec<Entity>>>,
+    chunks: Query<&PointCloudChunk3d>,
+    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
+    mut par_local: Local<Parallel<(Vec<Entity>, Vec<Entity>)>>,
     mut entities_needing_specialization: ResMut<EntitiesNeedingSpecialization<M>>,
     // reused hashset to prevent duplicates
     mut deduplicate_entities_hash_set: Local<EntityHashSet>,
+    mut deduplicate_removed_entities_hash_set: Local<EntityHashSet>,
 ) where
     M: PointCloudMaterial,
 {
@@ -100,31 +104,61 @@ pub fn check_entities_needing_specialization<M>(
 
     // When a [`PointCloud3d`] or its material changed, we need to re-specialize all it's
     // children.
-    needs_specialization
-        .par_iter()
-        .for_each(|(entity, maybe_children)| {
+    needs_specialization.par_iter().for_each(
+        |(entity, maybe_point_cloud_chunk_3d, maybe_children)| {
             // When a [`PointCloud3d`] or its material changed, we need to re-specialize all it's
             // chunks if any.
 
-            par_local.borrow_local_mut().push(entity);
-            if let Some(children) = maybe_children {
-                // TODO check if it is really a chunk ?
-                for chunk_entity in children.iter() {
-                    par_local.borrow_local_mut().push(*chunk_entity);
+            if let Some(point_cloud_chunk_3d) = maybe_point_cloud_chunk_3d
+                && let Some(chunk) = point_cloud_chunks.get(point_cloud_chunk_3d)
+            {
+                if chunk.mesh_handle.is_some() {
+                    par_local.borrow_local_mut().0.push(entity);
+                } else {
+                    par_local.borrow_local_mut().1.push(entity);
                 }
             }
-        });
-    for entity in par_local.drain() {
-        deduplicate_entities_hash_set.insert(entity);
+
+            if let Some(children) = maybe_children {
+                for chunk_entity in children.iter() {
+                    let Ok(point_cloud_chunk_3d) = chunks.get(*chunk_entity) else {
+                        continue;
+                    };
+                    let Some(chunk) = point_cloud_chunks.get(point_cloud_chunk_3d) else {
+                        continue;
+                    };
+                    if chunk.mesh_handle.is_some() {
+                        par_local.borrow_local_mut().0.push(*chunk_entity);
+                    } else {
+                        par_local.borrow_local_mut().1.push(*chunk_entity);
+                    }
+                }
+            }
+        },
+    );
+    for (changed, removed) in par_local.iter_mut() {
+        deduplicate_entities_hash_set.extend(changed.drain(..));
+        deduplicate_removed_entities_hash_set.extend(removed.drain(..));
     }
 
     // Gather all entities that need their specializations regenerated.
     // TODO: we get also get not visible chunks loaded here, do something to ignore them ?
-    chunks_needing_specialization.par_iter().for_each(|entity| {
-        par_local.borrow_local_mut().push(entity);
-    });
-    for entity in par_local.drain() {
-        deduplicate_entities_hash_set.insert(entity);
+    chunks_needing_specialization
+        .par_iter()
+        .for_each(|(entity, point_cloud_chunk_3d)| {
+            let Some(chunk) = point_cloud_chunks.get(point_cloud_chunk_3d) else {
+                return;
+            };
+            // Specialize only chunks whose mesh is loaded in gpu.
+            if chunk.mesh_handle.is_some() {
+                par_local.borrow_local_mut().0.push(entity);
+            } else {
+                par_local.borrow_local_mut().1.push(entity);
+            }
+        });
+    for (changed, removed) in par_local.iter_mut() {
+        deduplicate_entities_hash_set.extend(changed.drain(..));
+        deduplicate_removed_entities_hash_set.extend(removed.drain(..));
     }
 
     entities_needing_specialization
@@ -136,8 +170,10 @@ pub fn check_entities_needing_specialization<M>(
             .push((entity, RenderEntity::from(Entity::PLACEHOLDER)));
     }
 
-    // TODO handle correctly despawned entities, this code below does nothing (check bevy impl)
-    for entity in deduplicate_entities_hash_set.drain() {
+    entities_needing_specialization
+        .removed
+        .reserve(deduplicate_removed_entities_hash_set.len());
+    for entity in deduplicate_removed_entities_hash_set.drain() {
         entities_needing_specialization
             .removed
             .insert(entity, RenderEntity::from(Entity::PLACEHOLDER));

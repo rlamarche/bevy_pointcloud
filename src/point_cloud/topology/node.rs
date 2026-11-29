@@ -189,7 +189,8 @@ pub struct PointCloudNode {
     pub offset: Option<f32>,
     /// the custom data that the loader may reuse to load children
     pub data: NodeData,
-    pub chunk: Option<Handle<PointCloudChunk>>,
+    /// the chunk handle if loaded
+    pub chunk_handle: Option<Handle<PointCloudChunk>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]

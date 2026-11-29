@@ -28,10 +28,10 @@ use crate::{
 
 #[derive(Resource, Default)]
 pub struct PointCloudLoadTasks {
-    pub hierarchy_heap: BinaryHeap<WeightedPointCloudLoadTask>,
-    pub chunk_heap: BinaryHeap<WeightedPointCloudLoadTask>,
-    pub hierarchy_in_flight: HashSet<PointCloudNodeKey>,
-    pub chunk_in_flight: HashSet<PointCloudNodeKey>,
+    hierarchy_heap: BinaryHeap<WeightedPointCloudLoadTask>,
+    chunk_heap: BinaryHeap<WeightedPointCloudLoadTask>,
+    hierarchy_in_flight: HashSet<PointCloudNodeKey>,
+    chunk_in_flight: HashSet<PointCloudNodeKey>,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +48,16 @@ pub enum TaskId {
 }
 
 impl PointCloudLoadTasks {
+    /// Clear all pending load tasks, must be called every time the visibility check is done.
+    /// Why we clear at every visibility check ? Because when the camera moves, node's loading priority change.
+    /// And if a node is out of sight, it must be removed from this queue.
+    /// It is simplier to clear all, than to track previously added nodes.
+    pub fn clear(&mut self) {
+        self.hierarchy_heap.clear();
+        self.chunk_heap.clear();
+    }
+
+    /// Queue a load request either for a sub hierarchy, or a chunk.
     pub fn queue_load_request(
         &mut self,
         id: AssetId<PointCloud>,
@@ -203,15 +213,6 @@ pub fn handle_internal_point_cloud_events(
                     continue;
                 };
 
-                // remove the previous proxy node
-                // let Some(node) = octree_topology.remove_node(node_id) else {
-                //     warn!(
-                //         "Hierarchy node {:?} not found for asset {:?} when updating hierarchy.",
-                //         node_id, id
-                //     );
-                //     continue;
-                // };
-
                 if let Err(e) = append_hierarchy(octree_topology, octree_hierarchy, Some(node_id)) {
                     warn!(
                         "An error occured when appending hierarchy to point cloud octree {:?}: {:#}",
@@ -290,6 +291,7 @@ pub fn handle_internal_point_cloud_events(
                         offset: result.offset,
                     }),
                     point_count: result.final_point_count,
+                    mesh: Some(mesh),
                     mesh_handle: None,
                     aabb: node.aabb,
                     vertex_buffer_size,
@@ -300,9 +302,9 @@ pub fn handle_internal_point_cloud_events(
                     chunk_id: chunk_handle.id(),
                 };
 
-                point_cloud_tracking.loaded_chunks.push((chunk_key, mesh));
+                point_cloud_tracking.loaded_chunks.push(chunk_key);
 
-                node.chunk = Some(chunk_handle.clone());
+                node.chunk_handle = Some(chunk_handle.clone());
                 node.offset = result.offset;
                 node.point_count = result.final_point_count;
 
@@ -313,7 +315,7 @@ pub fn handle_internal_point_cloud_events(
                     for (&point_cloud_entity, chunks) in point_cloud_entities.iter() {
                         if let Some(parent_node_id) = node.parent_id
                             && let Some(parent_hierarchy_node) = octree.get_node(parent_node_id)
-                            && let Some(parent_handle_id) = &parent_hierarchy_node.chunk
+                            && let Some(parent_handle_id) = &parent_hierarchy_node.chunk_handle
                         {
                             let Some(&parent_chunk_entity) = chunks.get(&parent_handle_id.id())
                             else {
@@ -504,7 +506,7 @@ fn process_chunk_loads(
         };
 
         // Check that we still need to load this chunk
-        let should_load = node.chunk.is_none();
+        let should_load = node.chunk_handle.is_none();
 
         if !should_load {
             continue;

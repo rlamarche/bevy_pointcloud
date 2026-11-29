@@ -8,10 +8,11 @@ use bevy::{
 use indexmap::IndexMap;
 use ordered_float::OrderedFloat;
 
-use crate::{PointCloud, PointCloudNode, PointCloudNodeKey};
+use crate::{NodeId, PointCloud, PointCloudNodeKey};
 
 /// This resource contains all visible point cloud nodes in the current iteration, across all
 /// cameras
+/// TODO: remove this useless resource
 #[derive(Resource, Default)]
 pub struct GlobalVisiblePointCloudNodes {
     pub visible_nodes: IndexMap<PointCloudNodeKey, OrderedFloat<f32>>,
@@ -25,16 +26,11 @@ impl GlobalVisiblePointCloudNodes {
     pub fn add_visible_node(
         &mut self,
         id: AssetId<PointCloud>,
-        node: &PointCloudNode,
+        node_id: NodeId,
         weight: OrderedFloat<f32>,
     ) {
-        self.visible_nodes.insert(
-            PointCloudNodeKey {
-                id,
-                node_id: node.id,
-            },
-            weight,
-        );
+        self.visible_nodes
+            .insert(PointCloudNodeKey { id, node_id }, weight);
     }
 }
 

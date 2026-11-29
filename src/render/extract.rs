@@ -1,7 +1,7 @@
 use std::any::TypeId;
 
 use bevy::{
-    asset::Assets,
+    asset::{asset_changed::AssetChanged, Assets},
     camera::{
         primitives::{Aabb, CascadesFrusta},
         visibility::{
@@ -211,7 +211,7 @@ pub fn extract_pointcloud_chunk_instances(
                 // to determine if it is a root
                 Has<PointCloud3d>,
             ),
-            Changed<PointCloudChunk3d>,
+            Or<(Changed<PointCloudChunk3d>, AssetChanged<PointCloudChunk3d>)>,
         >,
     >,
     chunks: Extract<Res<Assets<PointCloudChunk>>>,
@@ -240,11 +240,11 @@ pub fn extract_pointcloud_chunk_instances(
             };
 
             let Some(chunk) = chunks.get(point_cloud_chunk_3d) else {
-                warn!("Chunk asset not found for chunk {:?}", point_cloud_chunk_3d);
+                warn!("Chunk asset not found for chunk entity {:?}", entity);
                 return;
             };
             let Some(mesh_handle) = &chunk.mesh_handle else {
-                warn!("Mesh handle missing for chunk {:?}", point_cloud_chunk_3d);
+                // warn!("Mesh handle missing for chunk entity {:?}", entity);
                 return;
             };
 
@@ -267,6 +267,7 @@ pub fn extract_pointcloud_chunk_instances(
                 warn!("Render entity not found for main entity {:?}", entity);
                 continue;
             };
+
             render_point_cloud_chunk_instances
                 .insert(render_entity.entity(), render_point_cloud_chunk_instance);
         }
@@ -385,6 +386,8 @@ pub fn extract_lights_visible_point_cloud_chunks(
                                 visible_point_cloud_entity
                                     .node_entities
                                     .iter()
+                                    // Extract only chunks whose mesh is loaded in GPU memory.
+                                    .filter(|node| node.mesh_asset_id.is_some())
                                     .flat_map(|node| {
                                         let main_entity = node.entity?;
                                         let render_entity = match mapper.get(main_entity) {
