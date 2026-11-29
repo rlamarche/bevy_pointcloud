@@ -7,6 +7,7 @@ use bevy::{
         entity::{Entity, EntityHashMap},
         reflect::ReflectComponent,
     },
+    mesh::Mesh,
     reflect::{std_traits::ReflectDefault, Reflect},
 };
 
@@ -91,16 +92,17 @@ pub struct VisiblePointCloudNodeEntity {
     pub child_index: ChildIndex,
     pub children: [usize; 8],
     pub children_mask: ChildrenMask,
-    pub entity: Option<Entity>,
     /// the larger, the more visible is this chunk (so prioritized)
     pub weight: f32,
+    pub entity: Option<Entity>,
+    pub mesh_asset_id: Option<AssetId<Mesh>>,
 }
 
 impl VisiblePointCloudNodeEntity {
-    pub fn from_with_weight(value: &PointCloudNode, weight: f32) -> Self {
+    pub fn from_node_with_weight(value: &PointCloudNode, weight: f32) -> Self {
         VisiblePointCloudNodeEntity {
             id: value.id,
-            chunk_id: value.chunk.as_ref().map(Handle::id),
+            chunk_id: value.chunk_handle.as_ref().map(Handle::id),
             name: value.name.clone(),
             parent_id: value.parent_id,
             depth: value.depth,
@@ -108,8 +110,11 @@ impl VisiblePointCloudNodeEntity {
             child_index: value.child_index,
             children: [0_usize; 8],
             children_mask: ChildrenMask::empty(),
-            entity: None,
             weight,
+            // Will be populated in [`update_point_clouds_visibility`] system.
+            entity: None,
+            // Will be populated in [`update_point_clouds_visibility`] system.
+            mesh_asset_id: None,
         }
     }
 }
