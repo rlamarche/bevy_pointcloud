@@ -34,6 +34,8 @@ impl PointCloud {
 pub struct PointCloudChunk {
     pub topology: PointCloudChunkTopology,
     pub point_count: usize,
+    /// The mesh stored on cpu memory for caching (octrees) or picking.
+    pub mesh: Option<Mesh>,
     pub mesh_handle: Option<Handle<Mesh>>,
     pub aabb: Option<Aabb>,
     pub vertex_buffer_size: usize,
@@ -58,4 +60,10 @@ pub struct PointCloudNodeKey {
 pub struct PointCloudChunkKey {
     pub id: AssetId<PointCloud>,
     pub chunk_id: AssetId<PointCloudChunk>,
+}
+
+impl From<(AssetId<PointCloud>, AssetId<PointCloudChunk>)> for PointCloudChunkKey {
+    fn from((id, chunk_id): (AssetId<PointCloud>, AssetId<PointCloudChunk>)) -> Self {
+        Self { id, chunk_id }
+    }
 }

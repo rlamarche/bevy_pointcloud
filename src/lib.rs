@@ -271,7 +271,7 @@ pub fn spawn_point_cloud_chunks(
         node_to_entity.reserve(octree.nodes.len());
 
         for node in octree.iter_loaded_chunks() {
-            if let Some(chunk_handle) = &node.chunk {
+            if let Some(chunk_handle) = &node.chunk_handle {
                 // Link to the chunk to its parent chunk if any, and always to the point cloud
                 let chunk_entity = if let Some(parent_id) = node.parent_id
                     && let Some(&parent_entity) = node_to_entity.get(&parent_id)
@@ -314,6 +314,8 @@ pub fn spawn_point_cloud_chunks(
     }
 }
 
+/// Attaches the chunk, mesh, and bounds to existing [`PointCloud3d`] entities once a flat
+/// [`PointCloud`] asset finishes loading.
 fn spawn_splat_point_cloud_chunks_from_asset_loader(
     mut events: MessageReader<AssetEvent<PointCloud>>,
     point_clouds: Res<Assets<PointCloud>>,
@@ -348,14 +350,14 @@ fn spawn_splat_point_cloud_chunks_from_asset_loader(
 
                 commands.insert_batch(insert_batch);
             }
-            AssetEvent::Modified { id: _ } => {
-                // info!("PointCloud modified: {:?}", id);
+            AssetEvent::Modified { id } => {
+                debug!("PointCloud modified: {:?}", id);
             }
-            AssetEvent::Removed { id: _ } => {
-                // info!("PointCloud removed: {:?}", id);
+            AssetEvent::Removed { id } => {
+                debug!("PointCloud removed: {:?}", id);
             }
-            AssetEvent::Unused { id: _ } => {
-                // info!("PointCloud unused: {:?}", id);
+            AssetEvent::Unused { id } => {
+                debug!("PointCloud unused: {:?}", id);
             }
         }
     }
@@ -411,16 +413,16 @@ mod tests {
 
     fn flat_cloud(app: &mut App) -> Handle<PointCloud> {
         let world = app.world_mut();
-        let mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(Mesh::new(PrimitiveTopology::PointList, Default::default()));
+        let mesh = Mesh::new(PrimitiveTopology::PointList, Default::default());
+        let mesh_handle = world.resource_mut::<Assets<Mesh>>().add(mesh.clone());
         let aabb = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
         let chunk = world
             .resource_mut::<Assets<PointCloudChunk>>()
             .add(PointCloudChunk {
                 topology: PointCloudChunkTopology::Flat,
                 point_count: 0,
-                mesh_handle: Some(mesh),
+                mesh: Some(mesh),
+                mesh_handle: Some(mesh_handle),
                 aabb: Some(aabb),
                 vertex_buffer_size: 0,
             });
@@ -456,5 +458,149 @@ mod tests {
         let second = app.world_mut().spawn(PointCloud3d(handle)).id();
         app.update();
         assert!(is_drawable(&app, second));
+    }
+
+    /// Builds an octree point cloud with two chunks: a root (depth 0) and one child.
+    fn octree_cloud(app: &mut App) -> Handle<PointCloud> {
+        let world = app.world_mut();
+        let mesh = Mesh::new(PrimitiveTopology::PointList, Default::default());
+        let mesh_handle = world.resource_mut::<Assets<Mesh>>().add(mesh.clone());
+        let aabb = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
+
+        let mut point_cloud = PointCloud::new_octree();
+        let octree = point_cloud.topology.as_octree_mut().unwrap();
+
+        let root_id = octree
+            .insert_root(
+                InsertNodeParams {
+                    status: PointCloudNodeStatus::Loaded,
+                    point_count: 0,
+                    aabb: Some(aabb),
+                },
+                NodeData::default(),
+            )
+            .unwrap();
+
+        let child_id = octree
+            .insert_child(
+                root_id,
+                ChildIndex::X_0_Y_0_Z_0,
+                InsertNodeParams {
+                    status: PointCloudNodeStatus::Loaded,
+                    point_count: 0,
+                    aabb: Some(aabb),
+                },
+                NodeData::default(),
+            )
+            .unwrap();
+
+        let root_node = octree.get_node_mut(root_id).unwrap();
+
+        let root_chunk = world
+            .resource_mut::<Assets<PointCloudChunk>>()
+            .add(PointCloudChunk {
+                topology: PointCloudChunkTopology::OctreeNode(PointCloudChunkOctreeNode {
+                    node_id: root_node.id,
+                    parent_id: root_node.parent_id,
+                    depth: root_node.depth,
+                    child_index: root_node.child_index,
+                    name: root_node.name.clone(),
+                    offset: None,
+                }),
+                point_count: 0,
+                mesh: Some(mesh),
+                mesh_handle: Some(mesh_handle),
+                aabb: Some(aabb),
+                vertex_buffer_size: 0,
+            });
+
+        root_node.chunk_handle = Some(root_chunk);
+
+        let child_node = octree.get_node_mut(child_id).unwrap();
+
+        let child_chunk = world
+            .resource_mut::<Assets<PointCloudChunk>>()
+            .add(PointCloudChunk {
+                topology: PointCloudChunkTopology::OctreeNode(PointCloudChunkOctreeNode {
+                    node_id: child_node.id,
+                    parent_id: child_node.parent_id,
+                    depth: child_node.depth,
+                    child_index: child_node.child_index,
+                    name: child_node.name.clone(),
+                    offset: None,
+                }),
+                point_count: 0,
+                mesh: None,
+                mesh_handle: None,
+                aabb: Some(aabb),
+                vertex_buffer_size: 0,
+            });
+
+        child_node.chunk_handle = Some(child_chunk);
+
+        world.resource_mut::<Assets<PointCloud>>().add(point_cloud)
+    }
+
+    #[test]
+    fn octree_cloud_spawns_root_chunk_on_entity_and_child_chunk_as_child() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<PointCloud>()
+            .init_asset::<PointCloudChunk>()
+            .add_systems(Last, spawn_point_cloud_chunks);
+
+        let handle = octree_cloud(&mut app);
+        let root = app.world_mut().spawn(PointCloud3d(handle)).id();
+        app.update();
+
+        // The root entity gets PointCloudChunk3d + Mesh3d + Aabb (depth == 0).
+        assert!(is_drawable(&app, root));
+
+        // The child chunk is a child entity with ChildOf(root) and ChildChunkOf(root).
+        let mut query = app
+            .world_mut()
+            .query_filtered::<(Entity, &ChildOf, &ChildChunkOf), With<PointCloudChunk3d>>();
+        let children: Vec<_> = query.iter(app.world()).collect();
+        assert_eq!(children.len(), 1);
+        let (child, child_of, child_chunk_of) = children[0];
+        assert_eq!(child_of.parent(), root);
+        assert_eq!(child_chunk_of.parent(), root);
+        // No Mesh3d on non-root chunks.
+        assert!(!app.world().entity(child).contains::<Mesh3d>());
+    }
+
+    #[test]
+    fn flat_cloud_loaded_with_dependencies_makes_existing_entities_drawable() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<PointCloud>()
+            .init_asset::<PointCloudChunk>()
+            .init_resource::<PointCloudInstances>()
+            .add_systems(Last, spawn_splat_point_cloud_chunks_from_asset_loader);
+
+        // The hook fills PointCloudInstances when PointCloud3d is inserted.
+        app.world_mut()
+            .register_component_hooks::<PointCloud3d>()
+            .on_insert(on_insert_point_cloud_3d);
+
+        // The entity exists BEFORE the asset finishes loading.
+        let handle = Handle::<PointCloud>::default();
+        let entity = app.world_mut().spawn(PointCloud3d(handle.clone())).id();
+        app.update();
+        assert!(!is_drawable(&app, entity));
+
+        // The asset lands in Assets, then the LoadedWithDependencies event fires.
+        let handle = flat_cloud(&mut app);
+        // Swap the entity's handle for the real asset handle.
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(PointCloud3d(handle.clone()));
+        app.world_mut()
+            .write_message(AssetEvent::LoadedWithDependencies { id: handle.id() });
+        app.update();
+
+        assert!(is_drawable(&app, entity));
     }
 }

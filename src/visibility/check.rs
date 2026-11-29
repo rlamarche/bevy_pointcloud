@@ -5,11 +5,11 @@ use crate::{
         budget::PointCloudPointBudget, heap_guard::HeapGuard, stack::StackedPointCloudNodeEntity,
     },
     CascadesVisiblePointCloudEntities, ChildrenMask, GlobalVisiblePointCloudChunks,
-    GlobalVisiblePointCloudNodes, LoadRequestType, PointCloud, PointCloud3d, PointCloudChunk3d,
-    PointCloudInstances, PointCloudLoadTasks, PointCloudNodeStatus, PointCloudTopology,
-    PointCloudVisibilitySettings, PointCloudVisiblityPlugin, ScreenPixelRadiusFilter,
-    SkipPointCloudVisibility, VisiblePointCloudFlatEntities, VisiblePointCloudNodeEntity,
-    VisiblePointCloudOctreeEntities,
+    GlobalVisiblePointCloudNodes, LoadRequestType, PointCloud, PointCloud3d, PointCloudChunk,
+    PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks, PointCloudNodeStatus,
+    PointCloudTopology, PointCloudVisibilitySettings, PointCloudVisiblityPlugin,
+    ScreenPixelRadiusFilter, SkipPointCloudVisibility, VisiblePointCloudFlatEntities,
+    VisiblePointCloudNodeEntity, VisiblePointCloudOctreeEntities,
 };
 
 use bevy::{
@@ -26,12 +26,37 @@ use bevy::{
         query::With,
         system::{Local, Query, Res, ResMut},
     },
-    log::warn,
+    log::{info, warn},
     math::{UVec2, Vec3A},
     platform::time::Instant,
     time::{Real, Time},
     transform::prelude::*,
 };
+
+/// Cleanup point cloud visibility after despawned.
+pub fn update_removed_point_clouds_visibility(
+    mut removed_items: RemovedComponents<PointCloud3d>,
+    mut visible_point_cloud_octrees_entities: Query<&mut VisiblePointCloudOctreeEntities>,
+    mut cascades_visible_point_clouds_entities: Query<&mut CascadesVisiblePointCloudEntities>,
+) {
+    for entity in removed_items.read() {
+        for mut visible_point_cloud_octree_entities in &mut visible_point_cloud_octrees_entities {
+            visible_point_cloud_octree_entities.remove(&entity);
+        }
+        for mut cascades_visible_point_cloud_entities in &mut cascades_visible_point_clouds_entities
+        {
+            for (_, cascade_visible_point_cloud_entities) in
+                &mut cascades_visible_point_cloud_entities.entities
+            {
+                for (_, visible_point_cloud_entities) in
+                    cascade_visible_point_cloud_entities.iter_mut()
+                {
+                    visible_point_cloud_entities.remove(&entity);
+                }
+            }
+        }
+    }
+}
 
 pub fn check_point_cloud_nodes_visibility(
     mut diagnostics: Diagnostics,
@@ -45,29 +70,19 @@ pub fn check_point_cloud_nodes_visibility(
         &GlobalTransform,
         &Projection,
         &PointCloudVisibilitySettings,
-        &mut VisiblePointCloudOctreeEntities,
         &mut VisiblePointCloudFlatEntities,
+        &mut VisiblePointCloudOctreeEntities,
         Option<&SkipPointCloudVisibility>,
     )>,
     point_clouds: Res<Assets<PointCloud>>,
     mut point_cloud_load_tasks: ResMut<PointCloudLoadTasks>,
     mut priority_stack: Local<BinaryHeap<StackedPointCloudNodeEntity>>,
-    mut global_visible_point_cloud_nodes: ResMut<GlobalVisiblePointCloudNodes>,
-    mut global_visible_point_cloud_chunks: ResMut<GlobalVisiblePointCloudChunks>,
-    point_cloud_instances: Res<PointCloudInstances>,
 ) {
     let start = Instant::now();
 
     // TODO clear outside of here to prevent conflicts with lights (see
     // `check_point_cloud_nodes_dir_lights_visibility`)
-    point_cloud_load_tasks.hierarchy_heap.clear();
-    point_cloud_load_tasks.chunk_heap.clear();
-
-    // Clear previous iteration visible point cloud nodes
-    // TODO clear outside of here to prevent conflicts with lights (see
-    // `check_point_cloud_nodes_dir_lights_visibility`)
-    global_visible_point_cloud_nodes.clear();
-    global_visible_point_cloud_chunks.clear();
+    point_cloud_load_tasks.clear();
 
     // for each view
     for (
@@ -77,8 +92,8 @@ pub fn check_point_cloud_nodes_visibility(
         camera_global_transform,
         camera_projection,
         visibility_settings,
-        mut visible_point_cloud_octree_entities,
         mut visible_point_cloud_flat_entities,
+        mut visible_point_cloud_octree_entities,
         skip_point_cloud_visibility,
     ) in &mut views
     {
@@ -139,11 +154,6 @@ pub fn check_point_cloud_nodes_visibility(
                 // if this is a flat point cloud, just add it to the visible chunks if loaded
                 PointCloudTopology::Flat(_) => {
                     if maybe_chunk.is_some() {
-                        global_visible_point_cloud_chunks.add_visible_chunk(
-                            entity,
-                            entity,
-                            0.0.into(),
-                        );
                         visible_point_cloud_flat_entities
                             .entities
                             .insert(entity, component.into());
@@ -207,10 +217,43 @@ pub fn check_point_cloud_nodes_visibility(
             false,
         );
 
+        diagnostics.add_measurement(&PointCloudVisiblityPlugin::BUDGET, || budget.value());
+    }
+
+    let duration = start.elapsed();
+    let msecs = duration.as_secs_f64() * 1000.0;
+
+    diagnostics.add_measurement(&PointCloudVisiblityPlugin::VISIBILITY_CHECK_TIME, || msecs);
+}
+
+/// Updates [`VisiblePointCloudOctreeEntities`], [`GlobalVisiblePointCloudNodes`] and [`GlobalVisiblePointCloudChunks`]
+/// with previsouly checked point cloud visibility for each views.
+/// It also fills the [`VisiblePointCloudNodeEntity::entity`] and [`VisiblePointCloudNodeEntity::mesh_asset_id`] fields
+/// (not done during the visiblity check to reduce lookups).
+pub fn update_point_clouds_visibility(
+    // TODO add a way to disable checking of a camera
+    mut views: Query<(
+        &VisiblePointCloudFlatEntities,
+        &mut VisiblePointCloudOctreeEntities,
+    )>,
+    mut global_visible_point_cloud_nodes: ResMut<GlobalVisiblePointCloudNodes>,
+    mut global_visible_point_cloud_chunks: ResMut<GlobalVisiblePointCloudChunks>,
+    point_cloud_instances: Res<PointCloudInstances>,
+    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
+) {
+    // Clear previous iteration visible point cloud nodes
+    // TODO prevent conflicts with lights (see `check_point_cloud_nodes_dir_lights_visibility`)
+    global_visible_point_cloud_nodes.clear();
+    global_visible_point_cloud_chunks.clear();
+
+    for (visible_point_cloud_flat_entities, mut visible_point_cloud_octree_entities) in &mut views {
+        // add flat point clouds chunk's visibility
+        for &entity in visible_point_cloud_flat_entities.entities.keys() {
+            global_visible_point_cloud_chunks.add_visible_chunk(entity, entity, 0.0.into());
+        }
+
         // extract chunk entities for each visible node, if available and populate resource
         // [`GlobalVisiblePointCloudChunks`].
-        // It also fills the [`VisiblePointCloudNodeEntity::entity`] field (not done during the
-        // visiblity check to reduce lookups).
         for (entity, point_cloud_entity) in &mut visible_point_cloud_octree_entities.entities {
             let Some(point_cloud_instance) =
                 point_cloud_instances.get(&point_cloud_entity.asset_id)
@@ -226,22 +269,26 @@ pub fn check_point_cloud_nodes_visibility(
                     && let Some(&chunk_entity) = chunk_instance.get(&chunk_id)
                 {
                     node_entity.entity = Some(chunk_entity);
+                    if let Some(chunk) = point_cloud_chunks.get(chunk_id)
+                        && let Some(mesh_handle) = chunk.mesh_handle.as_ref()
+                    {
+                        node_entity.mesh_asset_id = Some(mesh_handle.id());
+                    }
+
                     global_visible_point_cloud_chunks.add_visible_chunk(
                         *entity,
                         chunk_entity,
                         node_entity.weight.into(),
                     );
+                    global_visible_point_cloud_nodes.add_visible_node(
+                        point_cloud_entity.asset_id,
+                        node_entity.id,
+                        node_entity.weight.into(),
+                    );
                 }
             }
         }
-
-        diagnostics.add_measurement(&PointCloudVisiblityPlugin::BUDGET, || budget.value());
     }
-
-    let duration = start.elapsed();
-    let msecs = duration.as_secs_f64() * 1000.0;
-
-    diagnostics.add_measurement(&PointCloudVisiblityPlugin::VISIBILITY_CHECK_TIME, || msecs);
 }
 
 #[derive(Clone, Debug)]
@@ -337,9 +384,6 @@ pub fn compute_visible_nodes_stack(
 
         let world_from_local = transform.affine();
 
-        // get the current node future index
-        let current_index = visible_point_cloud_entity.node_entities.len();
-
         // Check node visibility.
         // we ignore root node to prevent it from disappearing when getting far away.
         if filter.filter(node, transform, camera_view, screen_pixel_radius) {
@@ -391,8 +435,8 @@ pub fn compute_visible_nodes_stack(
             continue;
         }
 
-        // check if the chunk is loaded
-        match node.chunk.is_some() {
+        // check if the chunk is loaded in CPU memory
+        match node.chunk_handle.is_some() {
             false => {
                 match node.status {
                     PointCloudNodeStatus::Proxy => {
@@ -425,9 +469,12 @@ pub fn compute_visible_nodes_stack(
                     // take into account the node
                     budget.add_node(node);
 
+                    // get the current node future index
+                    let current_index = visible_point_cloud_entity.node_entities.len();
+
                     // add the current node to the visible nodes list
                     visible_point_cloud_entity.node_entities.push(
-                        VisiblePointCloudNodeEntity::from_with_weight(node, weight.into()),
+                        VisiblePointCloudNodeEntity::from_node_with_weight(node, weight.into()),
                     );
 
                     // if there is a parent, add it to the visible children array
@@ -441,48 +488,48 @@ pub fn compute_visible_nodes_stack(
                             as usize] = current_index;
                         parent.children_mask |= ChildrenMask::from(node.child_index);
                     }
-                }
 
-                // if there is a max depth, no need to go further
-                if budget.max_depth.eq(&Some(node.depth)) {
-                    // max depth is reached, no need to continue
-                    continue;
-                }
-
-                // we have to process child nodes, sending flag `completely_visible` to prevent
-                // useless visibility checks
-                for i in node.children_mask.iter_one_bits() {
-                    let child_id = &node.children[i as usize];
-                    let Some(child) = octree.get_node(*child_id) else {
-                        warn!("missing node in hierarchy, shouldn't happen");
-                        continue;
-                    };
-
-                    // we skip empty loaded nodes
-                    if matches!(child.status, PointCloudNodeStatus::Loaded)
-                        && child.point_count == 0
-                    {
+                    // if there is a max depth, no need to go further
+                    if budget.max_depth.eq(&Some(node.depth)) {
+                        // max depth is reached, no need to continue
                         continue;
                     }
 
-                    let Some(aabb) = &child.aabb else {
-                        continue;
-                    };
+                    // we have to process child nodes, sending flag `completely_visible` to prevent
+                    // useless visibility checks
+                    for i in node.children_mask.iter_one_bits() {
+                        let child_id = &node.children[i as usize];
+                        let Some(child) = octree.get_node(*child_id) else {
+                            warn!("missing node in hierarchy, shouldn't happen");
+                            continue;
+                        };
 
-                    let child_screen_pixel_radius =
-                        compute_screen_pixel_radius(aabb, transform, camera_view);
-                    let weight = child_screen_pixel_radius.unwrap_or(f32::MAX);
+                        // we skip empty loaded nodes
+                        if matches!(child.status, PointCloudNodeStatus::Loaded)
+                            && child.point_count == 0
+                        {
+                            continue;
+                        }
 
-                    stack.push(StackedPointCloudNodeEntity {
-                        entity,
-                        asset_id,
-                        octree,
-                        node: child,
-                        screen_pixel_radius: child_screen_pixel_radius,
-                        weight: weight.into(),
-                        completely_visible,
-                        parent_index: Some(current_index),
-                    });
+                        let Some(aabb) = &child.aabb else {
+                            continue;
+                        };
+
+                        let child_screen_pixel_radius =
+                            compute_screen_pixel_radius(aabb, transform, camera_view);
+                        let weight = child_screen_pixel_radius.unwrap_or(f32::MAX);
+
+                        stack.push(StackedPointCloudNodeEntity {
+                            entity,
+                            asset_id,
+                            octree,
+                            node: child,
+                            screen_pixel_radius: child_screen_pixel_radius,
+                            weight: weight.into(),
+                            completely_visible,
+                            parent_index: Some(current_index),
+                        });
+                    }
                 }
             }
         }
@@ -516,6 +563,10 @@ pub fn set_visible_point_cloud_chunk_visibility(
 
         // Iterate through each visible flat point cloud instance for this view
         for (&chunk_entity, _) in &visible_point_cloud_flat_entities.entities {
+            info!(
+                "Adding flat chunk to visible chunk list: {:?}",
+                chunk_entity
+            );
             // Append the chunk entity to Bevy's native visibility list for extraction
             visible_chunk_list.push(chunk_entity);
 
@@ -530,41 +581,18 @@ pub fn set_visible_point_cloud_chunk_visibility(
         for (_, point_cloud_entity) in &visible_point_cloud_octree_entities.entities {
             // Iterate through the visible octree nodes of this point cloud instance
             for node_entity in &point_cloud_entity.node_entities {
-                // Keep only nodes that have a valid chunk entity assigned (ready to be rendered)
-                if let Some(chunk_entity) = node_entity.entity {
-                    // Append the chunk entity to Bevy's native visibility list for extraction
+                // Keep only nodes that have a valid chunk entity assigned and whose mesh is in gpu memory (ready to be rendered).
+                if let Some(chunk_entity) = node_entity.entity
+                    && node_entity.mesh_asset_id.is_some()
+                {
+                    // Append the chunk entity to Bevy's native visibility list for extraction.
                     visible_chunk_list.push(chunk_entity);
 
                     // Update Bevy's internal ViewVisibility component to mark this chunk as visible
-                    // this frame
+                    // this frame.
                     if let Ok(mut view_visibility) = entities.get_mut(chunk_entity) {
                         view_visibility.set_visible();
                     }
-                }
-            }
-        }
-    }
-}
-
-/// Cleanup point cloud visibility after despawned
-pub fn update_removed_point_clouds_visibility(
-    mut removed_items: RemovedComponents<PointCloud3d>,
-    mut visible_point_cloud_octrees_entities: Query<&mut VisiblePointCloudOctreeEntities>,
-    mut cascades_visible_point_clouds_entities: Query<&mut CascadesVisiblePointCloudEntities>,
-) {
-    for entity in removed_items.read() {
-        for mut visible_point_cloud_octree_entities in &mut visible_point_cloud_octrees_entities {
-            visible_point_cloud_octree_entities.remove(&entity);
-        }
-        for mut cascades_visible_point_cloud_entities in &mut cascades_visible_point_clouds_entities
-        {
-            for (_, cascade_visible_point_cloud_entities) in
-                &mut cascades_visible_point_cloud_entities.entities
-            {
-                for (_, visible_point_cloud_entities) in
-                    cascade_visible_point_cloud_entities.iter_mut()
-                {
-                    visible_point_cloud_entities.remove(&entity);
                 }
             }
         }
