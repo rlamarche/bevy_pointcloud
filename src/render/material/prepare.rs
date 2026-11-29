@@ -180,7 +180,6 @@ where
             SRes<DrawFunctions<AlphaMask3dChunkDeferred>>,
             SRes<DrawFunctions<ShadowChunk>>,
         ),
-        SRes<AssetServer>,
         SRes<MaterialShaders<M>>,
         M::Param,
     );
@@ -208,13 +207,11 @@ where
                 alpha_mask_deferred_draw_functions,
                 shadow_draw_functions,
             ),
-            asset_server,
             material_shaders,
             material_param,
         ): &mut SystemParamItem<Self::Param>,
     ) -> Result<Self::ErasedAsset, PrepareAssetError<Self::SourceAsset>> {
         let material_layout = M::bind_group_layout_descriptor(render_device);
-        let actual_material_layout = pipeline_cache.get_bind_group_layout(&material_layout);
 
         let binding = render_material_bindings.prepare_material(
             &material,

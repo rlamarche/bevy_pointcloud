@@ -447,6 +447,10 @@ impl SpecializedPointCloudPipeline for PointCloudPipeline {
             shader_defs.push("SHADOW_FILTER_METHOD_TEMPORAL".into());
         }
 
+        if key.contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE) {
+            shader_defs.push("VIEW_TRANSMISSION_TEXTURE".into());
+        }
+
         let blur_quality =
             key.intersection(MeshPipelineKey::SCREEN_SPACE_SPECULAR_TRANSMISSION_RESERVED_BITS);
 

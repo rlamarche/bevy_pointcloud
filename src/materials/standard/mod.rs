@@ -608,12 +608,33 @@ impl PointCloudMaterial for StandardPointCloudMaterial {
                     "STANDARD_MATERIAL_SPECULAR_TINT_UV_B",
                 ),
             ] {
+                if [
+                    StandardMaterialKey::SPECULAR_TRANSMISSION,
+                    StandardMaterialKey::SPECULAR_TRANSMISSION_UV,
+                ]
+                .contains(&flags)
+                    && !key
+                        .mesh_key
+                        .contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE)
+                {
+                    continue;
+                }
                 if material_key.intersects(flags) {
                     shader_defs.push(shader_def.into());
                 }
             }
-        }
 
+            if material_key
+                .intersects(StandardMaterialKey::SPECULAR_TRANSMISSION)
+                && key
+                    .mesh_key
+                    .contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE)
+            {
+                // Do not load prepass normals for transmissive materials
+                // https://github.com/bevyengine/bevy/pull/11140
+                shader_defs.retain(|def| def != &ShaderDefVal::from("LOAD_PREPASS_NORMALS"));
+            }
+        }
         // Generally, we want to cull front faces if `CULL_FRONT` is present and
         // backfaces if `CULL_BACK` is present. However, if the view has
         // `INVERT_CULLING` on (usually used for mirrors and the like), we do
