@@ -46,7 +46,7 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use core::{any::TypeId, hash::Hash, marker::PhantomData};
+use core::{hash::Hash, marker::PhantomData};
 use std::{fmt::Debug, iter::Empty, sync::Arc};
 use strum::IntoEnumIterator;
 
