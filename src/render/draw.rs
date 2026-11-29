@@ -11,10 +11,7 @@ use bevy::{
         },
     },
     log::warn,
-    pbr::{
-        MeshBindGroups, MeshMorphBindGroupKey, MorphIndices, RenderLightmaps, RenderMeshInstances,
-        SkinUniforms,
-    },
+    pbr::{MeshBindGroups, MeshMorphBindGroupKey, MorphIndices, RenderMeshInstances, SkinUniforms},
     render::{
         batching::gpu_preprocessing::{IndirectParametersIndexed, IndirectParametersNonIndexed},
         mesh::{
