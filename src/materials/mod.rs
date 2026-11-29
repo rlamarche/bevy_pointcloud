@@ -1,4 +1,3 @@
-mod minimal;
 mod simple;
 mod standard;
 
@@ -10,7 +9,6 @@ use bevy::{
     render::{extract_component::ExtractComponent, render_resource::*, RenderApp},
 };
 use bitflags::bitflags;
-pub use minimal::*;
 use serde::{Deserialize, Serialize};
 pub use simple::*;
 pub use standard::*;
