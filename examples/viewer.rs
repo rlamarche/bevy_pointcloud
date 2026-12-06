@@ -20,8 +20,8 @@ use bevy::{
 };
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_pointcloud::{
-    las::LasLoaderSettings, prelude::*, render::SplatMeshes, CopcLoader, PointCloudVisiblityPlugin,
-    RenderMode, RenderModes,
+    las::LasLoaderSettings, prelude::*, render::SplatMeshes, CopcLoader, PointCloudServerSettings,
+    PointCloudVisiblityPlugin, RenderMode, RenderModes,
 };
 
 // --- RESOURCES AND COMPONENTS ---
@@ -67,6 +67,12 @@ fn main() {
         ))
         .add_plugins(PanOrbitCameraPlugin)
         .add_plugins(PointCloudPlugin::default())
+        .insert_resource(PointCloudServerSettings {
+            max_size: 1024 * 1024 * 1024,                 // 1024 MiB
+            max_frame_upload_size: Some(8 * 1024 * 1024), // 8 MiB per frame
+            max_concurrent_hierarchy_load_task: 4,
+            max_concurrent_chunks_load_task: 8,
+        })
         .insert_resource(config)
         .add_systems(
             Startup,
@@ -168,7 +174,7 @@ fn setup_scene(
             |settings| {
                 settings.compute_offset = true;
                 settings.min_color = 0.0;
-                settings.max_color = 255.0;
+                // settings.max_color = 255.0;
             },
         )
     } else {

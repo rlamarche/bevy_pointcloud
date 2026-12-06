@@ -22,15 +22,10 @@ use crate::{NodeId, PointCloudChunkTopology};
 pub struct RenderVisiblePointCloudEntities {
     // Indexed by `root_entity`; each `Vec` is kept sorted by `(depth, name)`.
     pub entities: MainEntityHashMap<Vec<RenderVisiblePointCloudChunkEntity>>,
-
-    // A cache to store a mapping from a chunk main entity to its root, to allow remove by main
-    // entity only.
-    pub cached_chunk_entities_to_root: MainEntityHashMap<MainEntity>,
-
     // Reused across frames via `.clear()` to avoid heap allocations.
     pub added_this_frame: HashSet<RenderVisiblePointCloudChunkEntity>,
     // The chunks removed this rame
-    pub removed_this_frame: HashSet<MainEntity>,
+    pub removed_this_frame: HashSet<RenderVisiblePointCloudChunkEntity>,
     pub changed_this_frame: bool,
 }
 
@@ -45,8 +40,8 @@ impl RenderVisiblePointCloudEntities {
         self.added_this_frame.replace(chunk);
     }
 
-    pub fn remove_visible_chunk(&mut self, main_entity: MainEntity) {
-        self.removed_this_frame.insert(main_entity);
+    pub fn remove_visible_chunk(&mut self, chunk: RenderVisiblePointCloudChunkEntity) {
+        self.removed_this_frame.replace(chunk);
     }
 
     pub fn update_visible_chunks(&mut self) {
@@ -56,17 +51,14 @@ impl RenderVisiblePointCloudEntities {
         }
 
         // Remove chunks that were not also added this frame (`add` always wins over `remove`).
-        for &main_entity in &self.removed_this_frame {
+        for chunk in &self.removed_this_frame {
             let was_added = self
                 .added_this_frame
                 .iter()
-                .any(|c| c.main_entity == main_entity);
+                .any(|c| c.main_entity == chunk.main_entity);
 
-            if !was_added
-                && let Some(root_entity) = self.cached_chunk_entities_to_root.remove(&main_entity)
-                && let Some(chunks) = self.entities.get_mut(&root_entity)
-            {
-                chunks.retain(|c| c.main_entity != main_entity);
+            if !was_added && let Some(chunks) = self.entities.get_mut(&chunk.root_entity) {
+                chunks.retain(|c| c.main_entity != chunk.main_entity);
             }
         }
 
@@ -78,10 +70,6 @@ impl RenderVisiblePointCloudEntities {
                 // TODO: is this needed ?
                 *existing = chunk;
             } else {
-                // append to the cache
-                self.cached_chunk_entities_to_root
-                    .insert(chunk.main_entity, chunk.root_entity);
-
                 chunks.push(chunk);
             }
         }

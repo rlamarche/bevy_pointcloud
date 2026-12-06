@@ -83,8 +83,7 @@ use crate::{
         PointCloudChunk3d, PointCloudDirtySpecializations, PointCloudMaterial,
         PointCloudMaterialPipeline, PointCloudMaterialProperties, PointCloudPipeline,
         PreparedPointCloudMaterial, RenderPointCloudChunkInstances, RenderPointCloudInstances,
-        RenderPointCloudMaterialInstances, RenderVisiblePointCloudChunkEntity,
-        RenderVisiblePointCloudEntities, SetMaterialBindGroup, SplatPipelineKey,
+        RenderPointCloudMaterialInstances, SetMaterialBindGroup, SplatPipelineKey,
     },
     PointCloudTopologyKind,
 };
@@ -744,10 +743,6 @@ pub(crate) fn specialize_multipass_material_meshes<M: PointCloudMaterial, const 
                 // get the mesh from the chunk
                 let Some(mesh) = render_meshes.get(render_point_cloud_chunk_instance.mesh_asset_id)
                 else {
-                    warn!(
-                        "render_meshes not found for asset id {:?} in multipass",
-                        render_point_cloud_chunk_instance.mesh_asset_id
-                    );
                     view_pending_multipass_mesh_material_queues
                         .current_frame
                         .insert((*render_entity, *visible_entity));
@@ -906,24 +901,23 @@ pub(crate) fn specialize_multipass_material_meshes<M: PointCloudMaterial, const 
 
 pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>(
     render_materials: Res<ErasedRenderAssets<PreparedPointCloudMaterial>>,
-    render_material_instances: Res<RenderPointCloudMaterialInstances>,
-    render_point_cloud_instances: Res<RenderPointCloudInstances>,
-    render_point_cloud_chunk_instances: Res<RenderPointCloudChunkInstances>,
+    (render_material_instances, render_point_cloud_instances, render_point_cloud_chunk_instances): (
+        Res<RenderPointCloudMaterialInstances>,
+        Res<RenderPointCloudInstances>,
+        Res<RenderPointCloudChunkInstances>,
+    ),
     mesh_allocator: Res<MeshAllocator>,
     mut opaque_multipass_render_phases: ResMut<
         ViewBinnedChunksRenderPhases<Opaque3dChunkMultipass<M, PASS>>,
     >,
-    mut views: Query<(
-        &ExtractedView,
-        &RenderVisibleEntities,
-        &mut RenderVisiblePointCloudEntities,
-    )>,
+    mut views: Query<(&ExtractedView, &RenderVisibleEntities)>,
     specialized_material_pipeline_cache: Res<SpecializedMultipassMaterialPipelineCache<M>>,
     mut pending_multipass_mesh_material_queues: ResMut<PendingMultipassMeshMaterialQueues<M>>,
     dirty_specializations: Res<PointCloudDirtySpecializations>,
     draw_functions: Res<DrawFunctions<Opaque3dChunkMultipass<M, PASS>>>,
+    mut chunk_instances_queued_this_iteration_scratch_space: Local<EntityHashMap<MainEntity>>,
 ) {
-    for (view, visible_entities, mut render_visible_point_cloud_entities) in &mut views {
+    for (view, visible_entities) in &mut views {
         let Some(opaque_phase) = opaque_multipass_render_phases.get_mut(&view.retained_view_entity)
         else {
             warn!("no phase for pass {}", PASS);
@@ -947,13 +941,10 @@ pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>
             dirty_specializations.iter_to_dequeue(view.retained_view_entity, visible_entities_class)
         {
             opaque_phase.remove(*render_entity, *main_entity);
-
-            // Updates the visible point cloud entities.
-            render_visible_point_cloud_entities.remove_visible_chunk(*main_entity);
         }
 
         // Fetch the pending mesh material queues for this view.
-        let view_pending_prepass_mesh_material_queues = pending_multipass_mesh_material_queues
+        let view_pending_multipass_mesh_material_queues = pending_multipass_mesh_material_queues
             .get_mut(&view.retained_view_entity)
             .expect(
                 "View pending prepass mesh material queues should have been created in \
@@ -964,7 +955,8 @@ pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>
         for (render_entity, visible_entity) in dirty_specializations.iter_to_queue(
             view.retained_view_entity,
             visible_entities_class,
-            &view_pending_prepass_mesh_material_queues.prev_frame,
+            &view_pending_multipass_mesh_material_queues.prev_frame,
+            &mut chunk_instances_queued_this_iteration_scratch_space,
         ) {
             let Some(&pipeline_id) = view_specialized_material_pipeline_cache.get(render_entity)
             else {
@@ -1002,7 +994,7 @@ pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>
                 .get(&render_point_cloud_chunk_instance.root_entity)
             else {
                 warn!("material instance not ready, queue for pass {}", PASS);
-                view_pending_prepass_mesh_material_queues
+                view_pending_multipass_mesh_material_queues
                     .current_frame
                     .insert((*render_entity, *visible_entity));
                 continue;
@@ -1010,7 +1002,7 @@ pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>
 
             let Some(material) = render_materials.get(material_instance.asset_id) else {
                 warn!("material not ready, queue for pass {}", PASS);
-                view_pending_prepass_mesh_material_queues
+                view_pending_multipass_mesh_material_queues
                     .current_frame
                     .insert((*render_entity, *visible_entity));
                 continue;
@@ -1022,7 +1014,7 @@ pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>
                     "splat slab not found for visible entity {:?} for pass {}",
                     visible_entity, PASS
                 );
-                view_pending_prepass_mesh_material_queues
+                view_pending_multipass_mesh_material_queues
                     .current_frame
                     .insert((*render_entity, *visible_entity));
                 continue;
@@ -1036,7 +1028,7 @@ pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>
                     "mesh slab not found for visible entity {:?} for pass {}",
                     visible_entity, PASS
                 );
-                view_pending_prepass_mesh_material_queues
+                view_pending_multipass_mesh_material_queues
                     .current_frame
                     .insert((*render_entity, *visible_entity));
                 continue;
@@ -1076,14 +1068,6 @@ pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>
                 (*render_entity, *visible_entity),
             );
             // Updates the visible point cloud entities.
-            render_visible_point_cloud_entities.add_visible_chunk(
-                RenderVisiblePointCloudChunkEntity {
-                    topology: render_point_cloud_chunk_instance.topology.clone(),
-                    entity: *render_entity,
-                    main_entity: *visible_entity,
-                    root_entity: render_point_cloud_chunk_instance.root_entity,
-                },
-            );
         }
     }
 }

@@ -1,8 +1,24 @@
 use bevy::{
-    core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d}, ecs::{query::Has, system::{Query, Res, ResMut}}, log::{info, warn}, material::{AlphaMode, OpaqueRendererMethod, RenderPhaseType}, pbr::{
-        MeshInputUniform, MeshUniform, RenderMeshInstances, ScreenSpaceTransmission, Transmissive3d, get_mesh_instance_world_from_local,
-    }, render::{
-        batching::gpu_preprocessing::BatchedInstanceBuffers, erased_render_asset::ErasedRenderAssets, mesh::{RenderMesh, allocator::MeshAllocator}, render_asset::RenderAssets, render_phase::{PhaseItemExtraIndex, ViewSortedRenderPhases}, view::{ExtractedView, RenderVisibleEntities},
+    core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d},
+    ecs::{
+        entity::EntityHashMap,
+        query::Has,
+        system::{Local, Query, Res, ResMut},
+    },
+    extract::MainEntity,
+    log::{info, warn},
+    material::{AlphaMode, OpaqueRendererMethod, RenderPhaseType},
+    pbr::{
+        get_mesh_instance_world_from_local, MeshInputUniform, MeshUniform, RenderMeshInstances,
+        ScreenSpaceTransmission, Transmissive3d,
+    },
+    render::{
+        batching::gpu_preprocessing::BatchedInstanceBuffers,
+        erased_render_asset::ErasedRenderAssets,
+        mesh::{allocator::MeshAllocator, RenderMesh},
+        render_asset::RenderAssets,
+        render_phase::{PhaseItemExtraIndex, ViewSortedRenderPhases},
+        view::{ExtractedView, RenderVisibleEntities},
     },
 };
 
@@ -14,8 +30,7 @@ use crate::{
         Opaque3dChunkBatchSetKey, Opaque3dChunkBinKey, OpaqueChunkNoLightmap3dBinKey,
         PendingPointCloudMaterialQueues, PointCloudDirtySpecializations,
         PreparedPointCloudMaterial, RenderPointCloudChunkInstances, RenderPointCloudInstances,
-        RenderPointCloudMaterialInstances, RenderVisiblePointCloudChunkEntity,
-        RenderVisiblePointCloudEntities, SpecializedPointCloudMaterialPipelineCache,
+        RenderPointCloudMaterialInstances, SpecializedPointCloudMaterialPipelineCache,
     },
     PointCloudChunk3d,
 };
@@ -25,9 +40,11 @@ use crate::{
 pub fn queue_material_meshes(
     render_materials: Res<ErasedRenderAssets<PreparedPointCloudMaterial>>,
     render_mesh_instances: Res<RenderMeshInstances>,
-    render_material_instances: Res<RenderPointCloudMaterialInstances>,
-    render_point_cloud_instances: Res<RenderPointCloudInstances>,
-    render_point_cloud_chunk_instances: Res<RenderPointCloudChunkInstances>,
+    (render_material_instances, render_point_cloud_instances, render_point_cloud_chunk_instances): (
+        Res<RenderPointCloudMaterialInstances>,
+        Res<RenderPointCloudInstances>,
+        Res<RenderPointCloudChunkInstances>,
+    ),
     mesh_assets: Res<RenderAssets<RenderMesh>>,
     mesh_allocator: Res<MeshAllocator>,
     maybe_batched_instance_buffers: Option<
@@ -41,14 +58,14 @@ pub fn queue_material_meshes(
     mut views: Query<(
         &ExtractedView,
         &RenderVisibleEntities,
-        &mut RenderVisiblePointCloudEntities,
         Has<ScreenSpaceTransmission>,
     )>,
     // don't know why it is `ResMut` here, but I suspect it is to have exclusive read access
     specialized_material_pipeline_cache: ResMut<SpecializedPointCloudMaterialPipelineCache>,
     dirty_specializations: Res<PointCloudDirtySpecializations>,
+    mut chunk_instances_queued_this_iteration_scratch_space: Local<EntityHashMap<MainEntity>>,
 ) {
-    for (view, visible_entities, mut render_visible_point_cloud_entities, has_transmission) in &mut views {
+    for (view, visible_entities, has_transmission) in &mut views {
         let (
             Some(opaque_phase),
             Some(alpha_mask_phase),
@@ -86,9 +103,6 @@ pub fn queue_material_meshes(
             transmissive_phase.remove(*render_entity, *main_entity);
 
             transparent_phase.remove(*render_entity, *main_entity);
-
-            // Updates the visible point cloud entities.
-            render_visible_point_cloud_entities.remove_visible_chunk(*main_entity);
         }
 
         // Fetch the pending mesh material queues for this view.
@@ -104,6 +118,7 @@ pub fn queue_material_meshes(
             view.retained_view_entity,
             visible_entities_class,
             &view_pending_mesh_material_queues.prev_frame,
+            &mut chunk_instances_queued_this_iteration_scratch_space,
         ) {
             let Some(pipeline_id) = view_specialized_material_pipeline_cache
                 .get(render_entity)
@@ -148,6 +163,7 @@ pub fn queue_material_meshes(
                     .insert((*render_entity, *visible_entity));
                 continue;
             };
+
             // get the mesh instance from the root entity
             let Some(mesh_instance) = render_mesh_instances
                 .render_mesh_queue_data(render_point_cloud_chunk_instance.root_entity)
@@ -243,15 +259,6 @@ pub fn queue_material_meshes(
                         // Filled in later.
                         distance: 0.0,
                     });
-                    // Updates the visible point cloud entities.
-                    render_visible_point_cloud_entities.add_visible_chunk(
-                        RenderVisiblePointCloudChunkEntity {
-                            topology: render_point_cloud_chunk_instance.topology.clone(),
-                            entity: *render_entity,
-                            main_entity: *visible_entity,
-                            root_entity: render_point_cloud_chunk_instance.root_entity,
-                        },
-                    );
                 }
                 RenderPhaseType::Opaque => {
                     if material.properties.render_method == OpaqueRendererMethod::Deferred {
@@ -291,15 +298,6 @@ pub fn queue_material_meshes(
                         Opaque3dChunkBinKey::from(render_point_cloud_chunk_instance),
                         (*render_entity, *visible_entity),
                     );
-                    // Updates the visible point cloud entities.
-                    render_visible_point_cloud_entities.add_visible_chunk(
-                        RenderVisiblePointCloudChunkEntity {
-                            topology: render_point_cloud_chunk_instance.topology.clone(),
-                            entity: *render_entity,
-                            main_entity: *visible_entity,
-                            root_entity: render_point_cloud_chunk_instance.root_entity,
-                        },
-                    );
                 }
                 // Alpha mask
                 RenderPhaseType::AlphaMask => {
@@ -322,15 +320,6 @@ pub fn queue_material_meshes(
                         batch_set_key,
                         OpaqueChunkNoLightmap3dBinKey::from(render_point_cloud_chunk_instance),
                         (*render_entity, *visible_entity),
-                    );
-                    // Updates the visible point cloud entities.
-                    render_visible_point_cloud_entities.add_visible_chunk(
-                        RenderVisiblePointCloudChunkEntity {
-                            topology: render_point_cloud_chunk_instance.topology.clone(),
-                            entity: *render_entity,
-                            main_entity: *visible_entity,
-                            root_entity: render_point_cloud_chunk_instance.root_entity,
-                        },
                     );
                 }
                 RenderPhaseType::Transparent => {
@@ -370,15 +359,6 @@ pub fn queue_material_meshes(
                         // Filled in later.
                         distance: 0.0,
                     });
-                    // Updates the visible point cloud entities.
-                    render_visible_point_cloud_entities.add_visible_chunk(
-                        RenderVisiblePointCloudChunkEntity {
-                            topology: render_point_cloud_chunk_instance.topology.clone(),
-                            entity: *render_entity,
-                            main_entity: *visible_entity,
-                            root_entity: render_point_cloud_chunk_instance.root_entity,
-                        },
-                    );
                 }
             }
         }

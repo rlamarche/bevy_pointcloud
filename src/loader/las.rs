@@ -222,6 +222,7 @@ impl AssetLoader for LasAssetLoader {
             PointCloudChunk {
                 topology: PointCloudChunkTopology::Flat,
                 point_count,
+                mesh: None,
                 mesh_handle: Some(mesh_handle),
                 aabb: Some(aabb),
                 vertex_buffer_size,

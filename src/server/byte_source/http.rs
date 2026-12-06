@@ -25,9 +25,18 @@ impl ByteSource for HttpSource {
     }
 
     async fn read_range(&self, offset: u64, length: u64) -> Result<Vec<u8>, ByteSourceError> {
-        let end = offset.checked_add(length).map(|v| v - 1).ok_or_else(|| {
-            ByteSourceError::ByteSource(HttpSourceError("Range overflow".into()).into())
-        })?;
+        if length == 0 {
+            return Err(ByteSourceError::ByteSource(
+                HttpSourceError("Range length cannot be zero".into()).into(),
+            ));
+        }
+
+        let end = offset
+            .checked_add(length)
+            .and_then(|v| v.checked_sub(1))
+            .ok_or_else(|| {
+                ByteSourceError::ByteSource(HttpSourceError("Range overflow".into()).into())
+            })?;
 
         let mut headers = BTreeMap::new();
         headers.insert("range".into(), format!("bytes={}-{}", offset, end));

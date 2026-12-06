@@ -20,18 +20,17 @@ use ordered_float::OrderedFloat;
 
 use crate::{
     ChildChunkOf, ErasedOctreeHierarchy, InsertNodeParams, InternalPointCloudEvent, NodeId,
-    OctreeTopology, PointCloud, PointCloudChunk, PointCloudChunk3d, PointCloudChunkKey,
-    PointCloudChunkOctreeNode, PointCloudChunkTopology, PointCloudInstances, PointCloudNodeKey,
-    PointCloudNodeStatus, PointCloudServer, PointCloudServerSettings, PointCloudTotalSize,
-    PointCloudTracking,
+    OctreeTopology, PointCloud, PointCloudChunk, PointCloudChunk3d, PointCloudChunkOctreeNode,
+    PointCloudChunkTopology, PointCloudInstances, PointCloudNodeKey, PointCloudNodeStatus,
+    PointCloudServer, PointCloudServerSettings, PointCloudServerTotalSize, ServerPointClouds,
 };
 
 #[derive(Resource, Default)]
 pub struct PointCloudLoadTasks {
-    pub hierarchy_heap: BinaryHeap<WeightedPointCloudLoadTask>,
-    pub chunk_heap: BinaryHeap<WeightedPointCloudLoadTask>,
-    pub hierarchy_in_flight: HashSet<PointCloudNodeKey>,
-    pub chunk_in_flight: HashSet<PointCloudNodeKey>,
+    hierarchy_heap: BinaryHeap<WeightedPointCloudLoadTask>,
+    chunk_heap: BinaryHeap<WeightedPointCloudLoadTask>,
+    hierarchy_in_flight: HashSet<PointCloudNodeKey>,
+    chunk_in_flight: HashSet<PointCloudNodeKey>,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +47,16 @@ pub enum TaskId {
 }
 
 impl PointCloudLoadTasks {
+    /// Clear all pending load tasks, must be called every time the visibility check is done.
+    /// Why we clear at every visibility check ? Because when the camera moves, node's loading priority change.
+    /// And if a node is out of sight, it must be removed from this queue.
+    /// It is simplier to clear all, than to track previously added nodes.
+    pub fn clear(&mut self) {
+        self.hierarchy_heap.clear();
+        self.chunk_heap.clear();
+    }
+
+    /// Queue a load request either for a sub hierarchy, or a chunk.
     pub fn queue_load_request(
         &mut self,
         id: AssetId<PointCloud>,
@@ -133,7 +142,7 @@ pub fn handle_internal_point_cloud_events(
     mut point_clouds: ResMut<Assets<PointCloud>>,
     mut chunks: ResMut<Assets<PointCloudChunk>>,
     mut load_tasks: ResMut<PointCloudLoadTasks>,
-    mut point_cloud_tracking: ResMut<PointCloudTracking>,
+    mut server_point_clouds: ResMut<ServerPointClouds>,
     point_cloud_instances: Res<PointCloudInstances>,
     mut commands: Commands,
 ) {
@@ -160,6 +169,9 @@ pub fn handle_internal_point_cloud_events(
                         }
                     },
                 }
+
+                // mark the point as tracked by the server
+                server_point_clouds.ids.insert(id);
 
                 // store the loader in the server
                 // TODO: cleanup loaders
@@ -202,15 +214,6 @@ pub fn handle_internal_point_cloud_events(
                     );
                     continue;
                 };
-
-                // remove the previous proxy node
-                // let Some(node) = octree_topology.remove_node(node_id) else {
-                //     warn!(
-                //         "Hierarchy node {:?} not found for asset {:?} when updating hierarchy.",
-                //         node_id, id
-                //     );
-                //     continue;
-                // };
 
                 if let Err(e) = append_hierarchy(octree_topology, octree_hierarchy, Some(node_id)) {
                     warn!(
@@ -290,19 +293,13 @@ pub fn handle_internal_point_cloud_events(
                         offset: result.offset,
                     }),
                     point_count: result.final_point_count,
+                    mesh: Some(mesh),
                     mesh_handle: None,
                     aabb: node.aabb,
                     vertex_buffer_size,
                 });
 
-                let chunk_key = PointCloudChunkKey {
-                    id,
-                    chunk_id: chunk_handle.id(),
-                };
-
-                point_cloud_tracking.loaded_chunks.push((chunk_key, mesh));
-
-                node.chunk = Some(chunk_handle.clone());
+                node.chunk_handle = Some(chunk_handle.clone());
                 node.offset = result.offset;
                 node.point_count = result.final_point_count;
 
@@ -313,7 +310,7 @@ pub fn handle_internal_point_cloud_events(
                     for (&point_cloud_entity, chunks) in point_cloud_entities.iter() {
                         if let Some(parent_node_id) = node.parent_id
                             && let Some(parent_hierarchy_node) = octree.get_node(parent_node_id)
-                            && let Some(parent_handle_id) = &parent_hierarchy_node.chunk
+                            && let Some(parent_handle_id) = &parent_hierarchy_node.chunk_handle
                         {
                             let Some(&parent_chunk_entity) = chunks.get(&parent_handle_id.id())
                             else {
@@ -362,7 +359,7 @@ pub fn process_point_cloud_load_tasks(
     mut load_tasks: ResMut<PointCloudLoadTasks>,
     mut point_cloud_assets: ResMut<Assets<PointCloud>>,
     mut server: ResMut<PointCloudServer>,
-    point_cloud_total_size: Res<PointCloudTotalSize>,
+    point_cloud_server_total_size: Res<PointCloudServerTotalSize>,
     settings: Res<PointCloudServerSettings>,
 ) {
     // ========== Process hierarchy loads ==========
@@ -379,7 +376,7 @@ pub fn process_point_cloud_load_tasks(
         &mut point_cloud_assets,
         &mut server,
         settings.max_concurrent_chunks_load_task,
-        &point_cloud_total_size,
+        &point_cloud_server_total_size,
         &settings,
     );
 }
@@ -387,7 +384,7 @@ pub fn process_point_cloud_load_tasks(
 fn process_hierarchy_loads(
     load_tasks: &mut PointCloudLoadTasks,
     point_cloud_assets: &mut Assets<PointCloud>,
-    server: &mut ResMut<PointCloudServer>,
+    server: &mut PointCloudServer,
     max_concurrent: usize,
 ) {
     while load_tasks.hierarchy_in_flight.len() < max_concurrent {
@@ -452,9 +449,9 @@ fn process_hierarchy_loads(
 fn process_chunk_loads(
     load_tasks: &mut PointCloudLoadTasks,
     point_cloud_assets: &mut Assets<PointCloud>,
-    server: &mut ResMut<PointCloudServer>,
+    server: &mut PointCloudServer,
     max_concurrent: usize,
-    point_cloud_total_size: &PointCloudTotalSize,
+    point_cloud_total_size: &PointCloudServerTotalSize,
     // TODO fallback if plugin not enabled ?
     settings: &PointCloudServerSettings,
 ) {
@@ -504,7 +501,7 @@ fn process_chunk_loads(
         };
 
         // Check that we still need to load this chunk
-        let should_load = node.chunk.is_none();
+        let should_load = node.chunk_handle.is_none();
 
         if !should_load {
             continue;

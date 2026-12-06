@@ -1,5 +1,6 @@
 // Copied from https://github.com/360-geo/copc/blob/master/copc-streaming/src/byte_source.rs
 
+#[cfg(feature = "file_source")]
 mod file;
 #[cfg(feature = "http_source")]
 mod http;

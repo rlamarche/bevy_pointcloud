@@ -4,6 +4,7 @@ use bevy::{
         resource::Resource,
         system::{Query, Res, ResMut},
     },
+    log::info,
     platform::collections::HashSet,
     render::{
         camera::DirtySpecializations,
@@ -130,7 +131,16 @@ impl PointCloudDirtySpecializations {
                     .added_entities()
                     .iter()
                     .map(|(entity, main_entity)| (entity, main_entity))
-                    .chain(self.changed_renderables.iter()),
+                    .chain(
+                        self.changed_renderables
+                            .iter()
+                            .filter_map(|(_, main_entity)| {
+                                self.entity_pair_from_visible_main_entity(
+                                    render_view_visible_mesh_entities,
+                                    main_entity,
+                                )
+                            }),
+                    ),
             )
         })
         .chain(last_frame_view_pending_queues.iter().filter_map(
@@ -184,14 +194,24 @@ impl PointCloudDirtySpecializations {
     ///
     /// `last_frame_view_pending_queues` should be the contents of the
     /// [`ViewPendingQueues::prev_frame`] list.
-    /// TODO: integrate this fix : https://github.com/bevyengine/bevy/commit/244e0e6ae2c165a8d87b5e169768d5f70ab0f96d
+    /// `mesh_instances_queued_this_iteration_scratch_space` should be a
+    /// `Local<MainEntityHashSet>`; it's used internally to avoid yielding the
+    /// same mesh instance multiple times.
     pub fn iter_to_queue<'a>(
         &'a self,
         view: RetainedViewEntity,
         render_visible_mesh_entities: &'a RenderVisibleEntitiesClass,
         last_frame_view_pending_queues: &'a HashSet<(Entity, MainEntity)>,
+        chunk_instances_queued_this_iteration_scratch_space: &'a mut EntityHashMap<MainEntity>,
     ) -> impl Iterator<Item = (&'a Entity, &'a MainEntity)> {
+        chunk_instances_queued_this_iteration_scratch_space.clear();
+
+        // Use `mesh_instances_queued_this_iteration_scratch_space` to avoid
+        // yielding the same mesh instance twice.
+        // Yielding a mesh instance twice would result in binning it twice,
+        // which is illegal.
         (if self.must_wipe_specializations_for_view(view) {
+            info!("must_wipe_specializations_for_view {:?}", view);
             Either::Left(render_visible_mesh_entities.iter_visible())
         } else {
             Either::Right(
@@ -202,39 +222,25 @@ impl PointCloudDirtySpecializations {
                     .chain(
                         self.changed_renderables
                             .iter()
-                            .filter_map(|(entity, main_entity)| {
-                                // Only include entities that need respecialization, are
-                                // visible, and *didn't* become visible this frame. The
-                                // third criterion exists because we already yielded
-                                // such entities just prior to this and don't want to
-                                // yield the same entity twice.
-                                // Note that binary searching works because all lists in
-                                // `RenderVisibleEntities` are guaranteed to be sorted.
-                                if render_visible_mesh_entities
-                                    .added_entities()
-                                    .binary_search(&(*entity, *main_entity))
-                                    .is_err()
-                                {
-                                    self.entity_pair_from_visible_main_entity(
-                                        render_visible_mesh_entities,
-                                        main_entity,
-                                    )
-                                } else {
-                                    None
-                                }
+                            .filter_map(|(_, main_entity)| {
+                                self.entity_pair_from_visible_main_entity(
+                                    render_visible_mesh_entities,
+                                    main_entity,
+                                )
                             }),
                     ),
             )
         })
-        .chain(last_frame_view_pending_queues.iter().filter_map(
-            |(entity, main_entity)| {
-                if render_visible_mesh_entities.entity_pair_is_visible(*entity, *main_entity) {
-                    Some((entity, main_entity))
-                } else {
-                    None
-                }
-            },
-        ))
+        .chain(
+            last_frame_view_pending_queues
+                .iter()
+                .map(|(entity, main_entity)| (entity, main_entity)),
+        )
+        .filter(|(render_entity, main_entity)| {
+            chunk_instances_queued_this_iteration_scratch_space
+                .insert(**render_entity, **main_entity)
+                .is_none()
+        })
     }
 }
 

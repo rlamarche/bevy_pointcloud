@@ -1,50 +1,89 @@
-// Copied from https://github.com/360-geo/copc/blob/master/copc-streaming/src/file_source.rs
-
-//! File-based [`ByteSource`] for local file access.
-
 use std::{
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-    sync::Mutex,
+    fs,
+    io::{Error, ErrorKind, SeekFrom},
+    path::{Path, PathBuf},
 };
+
+use async_fs::File;
+use bevy::asset::{AsyncReadExt, AsyncSeekExt};
 
 use super::{ByteSource, ByteSourceError};
 
-/// A [`ByteSource`] backed by a local file.
+/// Asynchronous local file [`ByteSource`] backed by `async_fs`.
 ///
-/// Uses a Mutex for interior mutability since Read+Seek requires &mut self
-/// but [`ByteSource`]'s [`ByteSource::read_range`] takes &self.
+/// Opens a fresh file handle per read operation so concurrent range reads do not
+/// share a mutable seek cursor or contend on a lock.
 pub struct FileSource {
-    file: Mutex<std::fs::File>,
+    path: PathBuf,
     size: u64,
 }
 
 impl FileSource {
-    /// Open a local file as a byte source.
+    /// Opens a local file synchronously and caches its byte size.
+    ///
+    /// Designed to be called directly from Bevy systems before spawning async tasks.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, ByteSourceError> {
-        let file = std::fs::File::open(path)?;
-        let size = file.metadata()?.len();
+        let path = path.as_ref().to_path_buf();
+        let metadata = fs::metadata(&path)?;
         Ok(Self {
-            file: Mutex::new(file),
-            size,
+            path,
+            size: metadata.len(),
         })
     }
 }
 
 impl ByteSource for FileSource {
     async fn read_to_end(&self, offset: u64) -> Result<Vec<u8>, ByteSourceError> {
-        let mut file = self.file.lock().unwrap();
-        file.seek(SeekFrom::Start(offset))?;
-        let mut buf = vec![0u8; (self.size - offset) as usize];
-        file.read_exact(&mut buf)?;
+        if offset > self.size {
+            return Err(ByteSourceError::Io(Error::new(
+                ErrorKind::UnexpectedEof,
+                format!("read_to_end({offset}) out of bounds (size {})", self.size),
+            )));
+        }
+
+        let mut file = File::open(&self.path).await?;
+        file.seek(SeekFrom::Start(offset)).await?;
+
+        let remaining = (self.size - offset) as usize;
+        let mut buf = Vec::with_capacity(remaining);
+        file.take(remaining as u64).read_to_end(&mut buf).await?;
+
+        if buf.len() != remaining {
+            return Err(ByteSourceError::Io(Error::new(
+                ErrorKind::UnexpectedEof,
+                format!(
+                    "unexpected EOF in read_to_end({offset}): expected {remaining} bytes, got {}",
+                    buf.len()
+                ),
+            )));
+        }
+
         Ok(buf)
     }
 
     async fn read_range(&self, offset: u64, length: u64) -> Result<Vec<u8>, ByteSourceError> {
-        let mut file = self.file.lock().unwrap();
-        file.seek(SeekFrom::Start(offset))?;
+        let end = offset.checked_add(length).ok_or_else(|| {
+            ByteSourceError::Io(Error::new(
+                ErrorKind::InvalidInput,
+                format!("read_range({offset}, {length}) offset overflow"),
+            ))
+        })?;
+
+        if end > self.size {
+            return Err(ByteSourceError::Io(Error::new(
+                ErrorKind::UnexpectedEof,
+                format!(
+                    "read_range({offset}, {length}) out of bounds (size {})",
+                    self.size
+                ),
+            )));
+        }
+
+        let mut file = File::open(&self.path).await?;
+        file.seek(SeekFrom::Start(offset)).await?;
+
         let mut buf = vec![0u8; length as usize];
-        file.read_exact(&mut buf)?;
+        file.read_exact(&mut buf).await?;
         Ok(buf)
     }
 
