@@ -334,6 +334,13 @@ pub(crate) struct PointCloudServerData {
 }
 
 impl PointCloudServerData {
+    /// Sends an internal event to the main thread, logging a warning if the receiver was dropped.
+    fn send_event(&self, event: InternalPointCloudEvent) {
+        if self.event_sender.send(event).is_err() {
+            warn!("Dropping internal point cloud event because receiver was closed");
+        }
+    }
+
     async fn load_internal<L: OctreeLoader>(
         &self,
         source: L::Source,
@@ -376,14 +383,11 @@ impl PointCloudServerData {
 
         append_hierarchy(octree_topology, octree_hierarchy, None)?;
 
-        info!("Send event InternalPointCloudEvent::Loaded");
-        self.event_sender
-            .send(InternalPointCloudEvent::Loaded {
-                id: asset_id,
-                loaded_asset: point_cloud,
-                loader: Arc::new(loader),
-            })
-            .expect("Failed to send internal point cloud event");
+        self.send_event(InternalPointCloudEvent::Loaded {
+            id: asset_id,
+            loaded_asset: point_cloud,
+            loader: Arc::new(loader),
+        });
 
         Ok(())
     }
@@ -396,25 +400,21 @@ impl PointCloudServerData {
     ) -> Result<(), BevyError> {
         match loader.load_sub_hierarchy(hierarchy_node).await {
             Ok(hierarchy_nodes) => {
-                self.event_sender
-                    .send(InternalPointCloudEvent::SubHierarchyLoaded {
-                        id,
-                        node_id: hierarchy_node.id,
-                        octree_hierarchy: hierarchy_nodes,
-                    })
-                    .expect("Failed to send internal point cloud server event");
+                self.send_event(InternalPointCloudEvent::SubHierarchyLoaded {
+                    id,
+                    node_id: hierarchy_node.id,
+                    octree_hierarchy: hierarchy_nodes,
+                });
             }
             Err(err) => {
                 error!("Error loading sub hierarchy: {}", err);
-                self.event_sender
-                    .send(InternalPointCloudEvent::SubHierarchyLoadFailed {
-                        id,
-                        node_id: hierarchy_node.id,
-                        error: err.to_string(),
-                    })
-                    .expect("Failed to send internal point cloud server event");
+                self.send_event(InternalPointCloudEvent::SubHierarchyLoadFailed {
+                    id,
+                    node_id: hierarchy_node.id,
+                    error: err.to_string(),
+                });
             }
-        };
+        }
 
         Ok(())
     }
@@ -426,23 +426,20 @@ impl PointCloudServerData {
         hierarchy_node: &PointCloudNode,
     ) -> Result<(), BevyError> {
         match loader.load_chunk(hierarchy_node).await {
-            Ok(result) => self
-                .event_sender
-                .send(InternalPointCloudEvent::ChunkLoaded {
+            Ok(result) => {
+                self.send_event(InternalPointCloudEvent::ChunkLoaded {
                     id,
                     node_id: hierarchy_node.id,
                     result,
-                })
-                .expect("Failed to send internal point cloud server event"),
+                });
+            }
             Err(err) => {
                 error!("Error loading node data: {}", err);
-                self.event_sender
-                    .send(InternalPointCloudEvent::ChunkLoadFailed {
-                        id,
-                        node_id: hierarchy_node.id,
-                        error: err.to_string(),
-                    })
-                    .expect("Failed to send internal point cloud server event");
+                self.send_event(InternalPointCloudEvent::ChunkLoadFailed {
+                    id,
+                    node_id: hierarchy_node.id,
+                    error: err.to_string(),
+                });
             }
         }
 
