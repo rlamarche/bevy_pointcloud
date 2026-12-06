@@ -54,10 +54,11 @@ unused_qualifications = "warn"
 
 
 [features]
-default = ["las", "server", "http_source", "multi_threaded"]
+default = ["las", "server", "file_source", "http_source", "multi_threaded"]
 dev = ["bevy/dev", "bevy/embedded_watcher"]
 las = ["dep:las"]
 server = ["dep:crossbeam-channel", "dep:priority-queue"]
+file_source = ["dep:async-fs"]
 http_source = ["dep:ehttp"]
 multi_threaded = ["bevy/multi_threaded"]
 trace = []
@@ -106,6 +107,7 @@ copc-streaming = {
     optional = true,
 }
 async-lock = { version = "3.0", default-features = false, optional = true }
+async-fs = { version = "2.0", default-features = false, optional = true }
 
 [dependencies.bevy]
 version = "0.20"
