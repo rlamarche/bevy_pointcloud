@@ -371,10 +371,6 @@ pub(crate) fn specialize_point_cloud_materials(
                 // get the mesh from the chunk
                 let Some(mesh) = render_meshes.get(render_point_cloud_chunk_instance.mesh_asset_id)
                 else {
-                    warn!(
-                        "render_meshes not found for asset id {:?}",
-                        render_point_cloud_chunk_instance.mesh_asset_id
-                    );
                     view_pending_mesh_material_queues
                         .current_frame
                         .insert((*render_entity, *visible_entity));

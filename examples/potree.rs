@@ -28,8 +28,8 @@ use bevy_pointcloud::{
     potree::{PotreeAssetSource, PotreeLoader},
     prelude::*,
     render::SplatMeshes,
-    PointCloudVisiblityPlugin, PointSizeModeTemplate, RenderMode, RenderModes,
-    SplatOrientationTemplate, StandardPointCloudMaterial,
+    PointCloudServerSettings, PointCloudVisiblityPlugin, PointSizeModeTemplate, RenderMode,
+    RenderModes, SplatOrientationTemplate, StandardPointCloudMaterial,
 };
 
 use crate::ui::{
@@ -93,6 +93,12 @@ fn main() {
         .add_plugins(PointCloudPlugin::default())
         .init_resource::<DayCycle>()
         .insert_resource(UiTheme(create_dark_theme()))
+        .insert_resource(PointCloudServerSettings {
+            max_size: 512 * 1024 * 1024, // 512 MB
+            max_frame_upload_size: None,
+            max_concurrent_hierarchy_load_task: 4,
+            max_concurrent_chunks_load_task: 8,
+        })
         .add_systems(
             Startup,
             (
@@ -212,6 +218,10 @@ fn setup_camera(mut commands: Commands) {
         PointCloudViewSettings {
             render_modes: RenderModes::all(),
             edl_enabled: false,
+            clipping_planes: vec![
+                Vec4::new(0.0, -1.0, 0.0, 20.0),
+                Vec4::new(0.0, 1.0, 0.0, 20.0),
+            ],
             ..default()
         },
         ScreenSpaceTransmission::default(),
@@ -268,7 +278,7 @@ fn setup_sun(mut commands: Commands) {
         },
         PointCloudViewSettings {
             clipping_planes: vec![
-                Vec4::new(0.0, -1.0, 0.0, -20.0),
+                Vec4::new(0.0, -1.0, 0.0, 20.0),
                 Vec4::new(0.0, 1.0, 0.0, 20.0),
             ],
             ..default()
@@ -463,22 +473,22 @@ fn on_change_visibility_setting(
     match *event {
         UiChangeVisibilitySetting::MinNodeSize(v) => {
             for mut vis in &mut cameras {
-                vis.min_radius = Some(v);
+                // vis.min_radius = Some(v);
             }
         }
         UiChangeVisibilitySetting::PointBudget(v) => {
             for mut vis in &mut cameras {
-                vis.point_budget = Some(v);
+                // vis.point_budget = Some(v);
             }
         }
         UiChangeVisibilitySetting::LightMinNodeSize(v) => {
             for mut vis in &mut lights {
-                vis.min_radius = Some(v);
+                // vis.min_radius = Some(v);
             }
         }
         UiChangeVisibilitySetting::LightPointBudget(v) => {
             for mut vis in &mut lights {
-                vis.point_budget = Some(v);
+                // vis.point_budget = Some(v);
             }
         }
     }

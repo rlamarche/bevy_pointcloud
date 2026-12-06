@@ -7,7 +7,7 @@ use bevy::{
         query::With,
         system::{Commands, Local, Query, Res, ResMut},
     },
-    log::warn,
+    log::{debug, warn},
     pbr::{LightEntity, MeshUniform, RenderMeshInstances},
     platform::collections::{hash_map::Entry, HashMap},
     render::{
@@ -22,7 +22,10 @@ use bevy::{
         renderer::{RenderDevice, RenderQueue},
         sync_world::MainEntity,
         texture::CachedTexture,
-        view::ExtractedView,
+        view::{
+            ExtractedView, RenderShadowMapVisibleEntities, RenderVisibleEntities,
+            RetainedViewEntity,
+        },
     },
 };
 use bytemuck::{Pod, Zeroable};
@@ -33,11 +36,12 @@ use crate::{
         render_phase::ViewBinnedChunksRenderPhases,
         FallbackVisibleNodesTexture, Opaque3dChunk, PointCloudUniform, PreparedPointCloudUniform,
         PreparedPointCloudUniforms, RenderMaterialBindings, RenderOctreeInstancesIndex,
-        RenderPointCloudInstances, RenderPointCloudMaterialInstances,
-        RenderShadowMapVisiblePointCloudEntities, RenderVisiblePointCloudEntities, ShadowChunk,
+        RenderPointCloudChunkInstances, RenderPointCloudInstances,
+        RenderPointCloudMaterialInstances, RenderShadowMapVisiblePointCloudEntities,
+        RenderVisiblePointCloudChunkEntity, RenderVisiblePointCloudEntities, ShadowChunk,
         VisibleNodesTexture,
     },
-    NodeId, PointCloud3d, PointCloudTopologyKind,
+    NodeId, PointCloud3d, PointCloudChunk3d, PointCloudTopologyKind,
 };
 
 pub const MAX_NODES: usize = 2048;
@@ -204,25 +208,209 @@ pub fn prepare_shadow_map_point_cloud_visible_entities(
 }
 
 pub fn update_point_cloud_visible_entities(
+    render_point_cloud_chunk_instances: Res<RenderPointCloudChunkInstances>,
     mut render_visible_point_cloud_entities: Query<
-        &mut RenderVisiblePointCloudEntities,
+        (&RenderVisibleEntities, &mut RenderVisiblePointCloudEntities),
         With<ExtractedView>,
     >,
 ) {
-    for mut render_visible_point_cloud_entities in &mut render_visible_point_cloud_entities {
+    render_visible_point_cloud_entities.par_iter_mut().for_each(
+        |(visible_entities, mut render_visible_point_cloud_entities)| {
+            let Some(visible_entities_class) = visible_entities.get::<PointCloudChunk3d>() else {
+                return;
+            };
+            for (render_entity, visible_entity) in &visible_entities_class.added_entities {
+                let Some(render_point_cloud_chunk_instance) =
+                    render_point_cloud_chunk_instances.get(render_entity)
+                else {
+                    warn!(
+                        "RenderPointCloudChunkInstance not found for entity {:?}",
+                        visible_entity
+                    );
+                    continue;
+                };
+
+                // Updates the visible point cloud entities.
+                render_visible_point_cloud_entities.add_visible_chunk(
+                    RenderVisiblePointCloudChunkEntity {
+                        topology: render_point_cloud_chunk_instance.topology.clone(),
+                        entity: *render_entity,
+                        main_entity: *visible_entity,
+                        root_entity: render_point_cloud_chunk_instance.root_entity,
+                    },
+                );
+            }
+
+            for (render_entity, visible_entity) in &visible_entities_class.removed_entities {
+                let Some(render_point_cloud_chunk_instance) =
+                    render_point_cloud_chunk_instances.get(render_entity)
+                else {
+                    warn!(
+                        "RenderPointCloudChunkInstance not found for entity {:?}",
+                        visible_entity
+                    );
+                    continue;
+                };
+
+                // Updates the visible point cloud entities.
+                render_visible_point_cloud_entities.remove_visible_chunk(
+                    RenderVisiblePointCloudChunkEntity {
+                        topology: render_point_cloud_chunk_instance.topology.clone(),
+                        entity: *render_entity,
+                        main_entity: *visible_entity,
+                        root_entity: render_point_cloud_chunk_instance.root_entity,
+                    },
+                );
+            }
+
+            render_visible_point_cloud_entities.update_visible_chunks();
+        },
+    );
+}
+
+pub fn update_shadow_map_point_cloud_visible_entities(
+    render_point_cloud_chunk_instances: Res<RenderPointCloudChunkInstances>,
+    shadow_map_visible_entities_query: Query<&RenderShadowMapVisibleEntities>,
+    mut shadow_map_visible_entities: Query<&mut RenderShadowMapVisiblePointCloudEntities>,
+    view_light_entities: Query<(&LightEntity, &ExtractedView)>,
+) {
+    for (light_entity, extracted_view_light) in view_light_entities {
+        let LightEntity::Directional {
+            light_entity: directional_light_entity,
+            cascade_index: _,
+        } = light_entity
+        else {
+            continue;
+        };
+
+        let Ok(mut shadow_map_visible_entities) =
+            shadow_map_visible_entities.get_mut(*directional_light_entity)
+        else {
+            warn!(
+                "RenderShadowMapVisiblePointCloudEntities not found for light entity {:?}",
+                directional_light_entity
+            );
+            continue;
+        };
+
+        let visible_entities = get_shadow_map_visible_entities(
+            &shadow_map_visible_entities_query,
+            light_entity,
+            extracted_view_light,
+        );
+
+        let render_visible_point_cloud_entities = shadow_map_visible_entities
+            .subviews
+            .entry(extracted_view_light.retained_view_entity)
+            .or_default();
+
+        let Some(visible_entities_class) = visible_entities.get::<PointCloudChunk3d>() else {
+            return;
+        };
+
+        for (render_entity, visible_entity) in &visible_entities_class.added_entities {
+            let Some(render_point_cloud_chunk_instance) =
+                render_point_cloud_chunk_instances.get(render_entity)
+            else {
+                warn!(
+                    "RenderPointCloudChunkInstance not found for entity {:?}",
+                    visible_entity
+                );
+                continue;
+            };
+
+            // Updates the visible point cloud entities.
+            render_visible_point_cloud_entities.add_visible_chunk(
+                RenderVisiblePointCloudChunkEntity {
+                    topology: render_point_cloud_chunk_instance.topology.clone(),
+                    entity: *render_entity,
+                    main_entity: *visible_entity,
+                    root_entity: render_point_cloud_chunk_instance.root_entity,
+                },
+            );
+        }
+
+        for (render_entity, visible_entity) in &visible_entities_class.removed_entities {
+            let Some(render_point_cloud_chunk_instance) =
+                render_point_cloud_chunk_instances.get(render_entity)
+            else {
+                warn!(
+                    "RenderPointCloudChunkInstance not found for entity {:?}",
+                    visible_entity
+                );
+                continue;
+            };
+
+            // Updates the visible point cloud entities.
+            render_visible_point_cloud_entities.remove_visible_chunk(
+                RenderVisiblePointCloudChunkEntity {
+                    topology: render_point_cloud_chunk_instance.topology.clone(),
+                    entity: *render_entity,
+                    main_entity: *visible_entity,
+                    root_entity: render_point_cloud_chunk_instance.root_entity,
+                },
+            );
+        }
+
         render_visible_point_cloud_entities.update_visible_chunks();
     }
 }
 
-pub fn update_shadow_map_point_cloud_visible_entities(
-    mut render_shadow_map_visible_point_cloud_entities: Query<
-        &mut RenderShadowMapVisiblePointCloudEntities,
-    >,
-) {
-    for mut render_shadow_map_visible_point_cloud_entities in
-        &mut render_shadow_map_visible_point_cloud_entities
-    {
-        render_shadow_map_visible_point_cloud_entities.update_visible_chunks();
+/// Returns the [`RenderShadowMapVisibleEntities`] table corresponding to the
+/// given [`LightEntity`].
+pub fn get_shadow_map_visible_entities<'w, 's: 'w>(
+    shadow_map_visible_entities_query: &'w Query<'w, 's, &'_ RenderShadowMapVisibleEntities>,
+    light_entity: &'_ LightEntity,
+    extracted_view_light: &'_ ExtractedView,
+) -> &'w RenderVisibleEntities {
+    match light_entity {
+        LightEntity::Directional { light_entity, .. } => {
+            let retained_view_entity = extracted_view_light.retained_view_entity;
+            &shadow_map_visible_entities_query
+                .get(*light_entity)
+                .expect("Failed to get directional light visible entities")
+                .subviews
+                .get(&retained_view_entity)
+                .expect("Failed to get directional light visible entities for cascade")
+                .1
+        }
+        LightEntity::Point {
+            light_entity,
+            face_index,
+        } => {
+            // We replace the auxiliary entity with `PLACEHOLDER`
+            // because all cubemap views for a single point light
+            // currently share the same set of visible entities.
+            let retained_view_entity = RetainedViewEntity {
+                main_entity: extracted_view_light.retained_view_entity.main_entity,
+                auxiliary_entity: None,
+                subview_index: *face_index as u32,
+            };
+            &shadow_map_visible_entities_query
+                .get(*light_entity)
+                .expect("Failed to get point light visible entities")
+                .subviews
+                .get(&retained_view_entity)
+                .expect("Failed to get point light visible entity for face")
+                .1
+        }
+        LightEntity::Spot { light_entity } => {
+            // We replace the auxiliary entity with `PLACEHOLDER`
+            // because all shadow maps for a single spot light
+            // currently share the same set of visible entities.
+            let retained_view_entity = RetainedViewEntity {
+                main_entity: extracted_view_light.retained_view_entity.main_entity,
+                auxiliary_entity: None,
+                subview_index: 0,
+            };
+            &shadow_map_visible_entities_query
+                .get(*light_entity)
+                .expect("Failed to get spot light visible entities")
+                .subviews
+                .get(&retained_view_entity)
+                .expect("Failed to get spot light visible entity for view")
+                .1
+        }
     }
 }
 
@@ -437,7 +625,7 @@ fn prepare_visible_nodes_texture(
 
         for (i, node_entity) in sorted_octree_nodes.iter().enumerate() {
             if i >= MAX_NODES {
-                // warn!("Too many nodes in octree, some will be ignored.");
+                warn!("Too many nodes in octree, some will be ignored: {}", i);
                 break;
             }
 
@@ -449,15 +637,18 @@ fn prepare_visible_nodes_texture(
             render_node_index.insert(topology.node_id, i);
 
             // if there is a parent, update its children_mask / children array
-            if let Some(parent_node_id) = topology.parent_id
-                && let Some(&parent_index) = render_node_index.get(&parent_node_id)
-            {
-                let parent_chunk = &mut visible_nodes_buffer[base_offset + parent_index];
+            if let Some(parent_node_id) = topology.parent_id {
+                if let Some(&parent_index) = render_node_index.get(&parent_node_id) {
+                    let parent_chunk = &mut visible_nodes_buffer[base_offset + parent_index];
 
-                parent_chunk.children_mask |= topology.child_index.mask().bits();
-                let current_index = i as u16;
-                if current_index < parent_chunk.first_child_index {
-                    parent_chunk.first_child_index = current_index;
+                    parent_chunk.children_mask |= topology.child_index.mask().bits();
+                    let current_index = i as u16;
+                    if current_index < parent_chunk.first_child_index {
+                        parent_chunk.first_child_index = current_index;
+                    }
+                } else {
+                    // TODO: fix this bug to make sure a child node is never visible if its ancestors are not.
+                    debug!("A child chunk has no parent in visible nodes texture, this is a known bug to fix.");
                 }
             }
 
