@@ -20,10 +20,9 @@ use ordered_float::OrderedFloat;
 
 use crate::{
     ChildChunkOf, ErasedOctreeHierarchy, InsertNodeParams, InternalPointCloudEvent, NodeId,
-    OctreeTopology, PointCloud, PointCloudChunk, PointCloudChunk3d, PointCloudChunkKey,
-    PointCloudChunkOctreeNode, PointCloudChunkTopology, PointCloudInstances, PointCloudNodeKey,
-    PointCloudNodeStatus, PointCloudServer, PointCloudServerSettings, PointCloudTotalSize,
-    PointCloudTracking,
+    OctreeTopology, PointCloud, PointCloudChunk, PointCloudChunk3d, PointCloudChunkOctreeNode,
+    PointCloudChunkTopology, PointCloudInstances, PointCloudNodeKey, PointCloudNodeStatus,
+    PointCloudServer, PointCloudServerSettings, PointCloudServerTotalSize, ServerPointClouds,
 };
 
 #[derive(Resource, Default)]
@@ -143,7 +142,7 @@ pub fn handle_internal_point_cloud_events(
     mut point_clouds: ResMut<Assets<PointCloud>>,
     mut chunks: ResMut<Assets<PointCloudChunk>>,
     mut load_tasks: ResMut<PointCloudLoadTasks>,
-    mut point_cloud_tracking: ResMut<PointCloudTracking>,
+    mut server_point_clouds: ResMut<ServerPointClouds>,
     point_cloud_instances: Res<PointCloudInstances>,
     mut commands: Commands,
 ) {
@@ -170,6 +169,9 @@ pub fn handle_internal_point_cloud_events(
                         }
                     },
                 }
+
+                // mark the point as tracked by the server
+                server_point_clouds.ids.insert(id);
 
                 // store the loader in the server
                 // TODO: cleanup loaders
@@ -297,13 +299,6 @@ pub fn handle_internal_point_cloud_events(
                     vertex_buffer_size,
                 });
 
-                let chunk_key = PointCloudChunkKey {
-                    id,
-                    chunk_id: chunk_handle.id(),
-                };
-
-                point_cloud_tracking.loaded_chunks.push(chunk_key);
-
                 node.chunk_handle = Some(chunk_handle.clone());
                 node.offset = result.offset;
                 node.point_count = result.final_point_count;
@@ -364,7 +359,7 @@ pub fn process_point_cloud_load_tasks(
     mut load_tasks: ResMut<PointCloudLoadTasks>,
     mut point_cloud_assets: ResMut<Assets<PointCloud>>,
     mut server: ResMut<PointCloudServer>,
-    point_cloud_total_size: Res<PointCloudTotalSize>,
+    point_cloud_server_total_size: Res<PointCloudServerTotalSize>,
     settings: Res<PointCloudServerSettings>,
 ) {
     // ========== Process hierarchy loads ==========
@@ -381,7 +376,7 @@ pub fn process_point_cloud_load_tasks(
         &mut point_cloud_assets,
         &mut server,
         settings.max_concurrent_chunks_load_task,
-        &point_cloud_total_size,
+        &point_cloud_server_total_size,
         &settings,
     );
 }
@@ -389,7 +384,7 @@ pub fn process_point_cloud_load_tasks(
 fn process_hierarchy_loads(
     load_tasks: &mut PointCloudLoadTasks,
     point_cloud_assets: &mut Assets<PointCloud>,
-    server: &mut ResMut<PointCloudServer>,
+    server: &mut PointCloudServer,
     max_concurrent: usize,
 ) {
     while load_tasks.hierarchy_in_flight.len() < max_concurrent {
@@ -454,9 +449,9 @@ fn process_hierarchy_loads(
 fn process_chunk_loads(
     load_tasks: &mut PointCloudLoadTasks,
     point_cloud_assets: &mut Assets<PointCloud>,
-    server: &mut ResMut<PointCloudServer>,
+    server: &mut PointCloudServer,
     max_concurrent: usize,
-    point_cloud_total_size: &PointCloudTotalSize,
+    point_cloud_total_size: &PointCloudServerTotalSize,
     // TODO fallback if plugin not enabled ?
     settings: &PointCloudServerSettings,
 ) {

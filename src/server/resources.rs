@@ -1,10 +1,19 @@
 use std::cmp::Reverse;
 
-use bevy::ecs::resource::Resource;
+use bevy::{asset::AssetId, ecs::resource::Resource, platform::collections::HashSet};
 use ordered_float::OrderedFloat;
 use priority_queue::PriorityQueue;
 
-use crate::PointCloudChunkKey;
+use crate::{PointCloud, PointCloudChunkKey};
+
+/// Tracks point cloud assets managed by [`PointCloudServer`].
+///
+/// Systems use this registry to ignore point clouds loaded or owned by external modules.
+#[derive(Resource, Default, Debug)]
+pub struct ServerPointClouds {
+    /// Asset identifiers belonging to point clouds managed by the server.
+    pub ids: HashSet<AssetId<PointCloud>>,
+}
 
 /// Eviction priority key for a GPU-resident octree node.
 /// Wrapped in `Reverse` inside the max-heap so the oldest unseen node
