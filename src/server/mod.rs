@@ -20,7 +20,7 @@ use bevy::{
         system::{Commands, Query, Res, ResMut},
         world::FromWorld,
     },
-    log::{debug, error, info, warn},
+    log::{debug, error, warn},
     mesh::{Mesh, Mesh3d},
     platform::{collections::HashMap, sync::RwLock},
     prelude::{Deref, DerefMut},
@@ -92,7 +92,11 @@ impl Plugin for PointCloudServerPlugin {
 
 #[derive(Resource, Clone, Debug, Reflect)]
 pub struct PointCloudServerSettings {
+    /// Maximum total GPU memory budget allocated to managed point cloud chunks (in bytes).
     pub max_size: usize,
+    /// Maximum amount of chunk mesh data uploaded to GPU memory in a single frame (in bytes).
+    /// The highest-priority chunk in a frame is exempt from this per-frame cap.
+    pub max_frame_upload_size: Option<usize>,
     pub max_concurrent_hierarchy_load_task: usize,
     pub max_concurrent_chunks_load_task: usize,
 }
@@ -100,7 +104,8 @@ pub struct PointCloudServerSettings {
 impl Default for PointCloudServerSettings {
     fn default() -> Self {
         Self {
-            max_size: 512 * 1024 * 1024, // 512 MB
+            max_size: 512 * 1024 * 1024, // 512 MiB
+            max_frame_upload_size: None,
             max_concurrent_hierarchy_load_task: 4,
             max_concurrent_chunks_load_task: 8,
         }
@@ -548,7 +553,7 @@ pub fn update_gpu_upload_and_evict_queues(
     point_cloud_server_total_size.total_size = total_size;
 }
 
-/// Uploads ready meshes for managed chunks within the configured GPU memory budget,
+/// Uploads ready meshes for managed chunks within global and per-frame GPU budgets,
 /// evicting lower-priority resident chunks when necessary.
 fn load_evict_chunk_meshes(
     settings: Res<PointCloudServerSettings>,
@@ -560,6 +565,8 @@ fn load_evict_chunk_meshes(
     point_cloud_instances: Res<PointCloudInstances>,
     mut commands: Commands,
 ) {
+    let mut uploaded_this_frame: usize = 0;
+
     while let Some((key, upload_priority)) = gpu_upload_queue.pop_highest_priority() {
         let Some(chunk) = point_cloud_chunks.get(key.chunk_id) else {
             continue;
@@ -570,10 +577,31 @@ fn load_evict_chunk_meshes(
             continue;
         }
 
+        if chunk.mesh.is_none() {
+            warn!("Chunk in gpu upload queue has no mesh.");
+            continue;
+        }
+
         let vertex_buffer_size = chunk.vertex_buffer_size;
 
-        // Evict older or lower-weight chunks until enough budget is available.
-        while point_cloud_server_total_size.total_size + vertex_buffer_size > settings.max_size {
+        // Enforce per-frame upload budget for all chunks after the highest-priority one.
+        if uploaded_this_frame > 0
+            && let Some(max_frame_size) = settings.max_frame_upload_size
+            && uploaded_this_frame.saturating_add(vertex_buffer_size) > max_frame_size
+        {
+            debug!(
+                "Reached per-frame upload budget ({} / {} bytes); deferring remaining chunks.",
+                uploaded_this_frame, max_frame_size
+            );
+            break;
+        }
+
+        // Evict older or lower-weight chunks until enough global budget is available.
+        while point_cloud_server_total_size
+            .total_size
+            .saturating_add(vertex_buffer_size)
+            > settings.max_size
+        {
             let Some((evict_key, _)) =
                 gpu_eviction_queue.pop_eviction_candidate_if(|_, eviction_priority| {
                     if eviction_priority.last_seen_elapsed < upload_priority.last_seen_elapsed {
@@ -614,7 +642,11 @@ fn load_evict_chunk_meshes(
             }
         }
 
-        if point_cloud_server_total_size.total_size + vertex_buffer_size > settings.max_size {
+        if point_cloud_server_total_size
+            .total_size
+            .saturating_add(vertex_buffer_size)
+            > settings.max_size
+        {
             debug!("Not enough memory to load more chunks.");
             break;
         }
@@ -630,7 +662,11 @@ fn load_evict_chunk_meshes(
 
         let mesh_handle = meshes.add(mesh.clone());
         chunk.mesh_handle = Some(mesh_handle.clone());
-        point_cloud_server_total_size.total_size += vertex_buffer_size;
+
+        point_cloud_server_total_size.total_size = point_cloud_server_total_size
+            .total_size
+            .saturating_add(vertex_buffer_size);
+        uploaded_this_frame = uploaded_this_frame.saturating_add(vertex_buffer_size);
 
         debug!("Allocated chunk {:?}", key.id);
 

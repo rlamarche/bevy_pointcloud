@@ -541,6 +541,7 @@ pub fn compute_visible_nodes_stack(
 /// entities. This allows the chunks' render phases to be queued later in the render world, exactly
 /// like standard meshes.
 pub fn set_visible_point_cloud_chunk_visibility(
+    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
     mut views: Query<
         (
             &VisiblePointCloudFlatEntities,
@@ -549,7 +550,7 @@ pub fn set_visible_point_cloud_chunk_visibility(
         ),
         With<Camera>,
     >,
-    mut entities: Query<&mut ViewVisibility>,
+    mut entities: Query<(&mut ViewVisibility, Option<&PointCloudChunk3d>)>,
 ) {
     for (
         visible_point_cloud_flat_entities,
@@ -572,7 +573,7 @@ pub fn set_visible_point_cloud_chunk_visibility(
 
             // Update Bevy's internal ViewVisibility component to mark this chunk as visible
             // this frame
-            if let Ok(mut view_visibility) = entities.get_mut(chunk_entity) {
+            if let Ok((mut view_visibility, _)) = entities.get_mut(chunk_entity) {
                 view_visibility.set_visible();
             }
         }
@@ -590,8 +591,18 @@ pub fn set_visible_point_cloud_chunk_visibility(
 
                     // Update Bevy's internal ViewVisibility component to mark this chunk as visible
                     // this frame.
-                    if let Ok(mut view_visibility) = entities.get_mut(chunk_entity) {
+                    if let Ok((mut view_visibility, maybe_point_cloud_chunk_3d)) =
+                        entities.get_mut(chunk_entity)
+                    {
                         view_visibility.set_visible();
+
+                        // Mark the chunk as visible only if the mesh is loaded to prevent inconsistencies in visible nodes texture.
+                        if let Some(point_cloud_chunk_3d) = maybe_point_cloud_chunk_3d
+                            && let Some(chunk) = point_cloud_chunks.get(point_cloud_chunk_3d)
+                            && chunk.mesh.is_some()
+                        {
+                            visible_chunk_list.push(chunk_entity);
+                        }
                     }
                 }
             }

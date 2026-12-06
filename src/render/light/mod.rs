@@ -11,6 +11,7 @@ use bevy::{
         system::{Local, Query, Res, ResMut, SystemParam, SystemState},
         world::World,
     },
+    extract::MainEntity,
     log::{debug, error, warn},
     material::{
         descriptor::CachedRenderPipelineId, key::ErasedMeshPipelineKey, labels::DrawFunctionId,
@@ -32,21 +33,18 @@ use bevy::{
         erased_render_asset::ErasedRenderAssets,
         mesh::{allocator::MeshAllocator, RenderMesh},
         render_asset::RenderAssets,
-        view::{
-            ExtractedView, RenderShadowMapVisibleEntities, RenderVisibleEntities,
-            RetainedViewEntity,
-        },
+        view::{ExtractedView, RenderShadowMapVisibleEntities, RetainedViewEntity},
     },
 };
 
 use crate::{
     render::{
-        render_phase::ViewBinnedChunksRenderPhases, ErasedMaterialViewSettingsKeys,
-        ErasedPointCloudMaterialPipelineKey, ErasedSplatPipelineKey, ErasedViewSettingsKey,
-        PointCloudChunk3d, PointCloudDirtySpecializations, PointCloudMaterialProperties,
-        PreparedPointCloudMaterial, RenderPointCloudChunkInstances, RenderPointCloudInstances,
-        RenderPointCloudMaterialInstances, RenderShadowMapVisiblePointCloudEntities,
-        RenderVisiblePointCloudChunkEntity, ShadowsDepthOnlyDrawFunction, ShadowsDrawFunction,
+        get_shadow_map_visible_entities, render_phase::ViewBinnedChunksRenderPhases,
+        ErasedMaterialViewSettingsKeys, ErasedPointCloudMaterialPipelineKey,
+        ErasedSplatPipelineKey, ErasedViewSettingsKey, PointCloudChunk3d,
+        PointCloudDirtySpecializations, PointCloudMaterialProperties, PreparedPointCloudMaterial,
+        RenderPointCloudChunkInstances, RenderPointCloudInstances,
+        RenderPointCloudMaterialInstances, ShadowsDepthOnlyDrawFunction, ShadowsDrawFunction,
         SplatPipelineKey,
     },
     PointCloudTopologyKind,
@@ -266,10 +264,6 @@ pub(crate) fn specialize_shadows(
                 // get the mesh from the chunk
                 let Some(mesh) = render_meshes.get(render_point_cloud_chunk_instance.mesh_asset_id)
                 else {
-                    warn!(
-                        "render_meshes not found for asset id {:?} in shadows",
-                        render_point_cloud_chunk_instance.mesh_asset_id
-                    );
                     view_pending_shadow_queues
                         .current_frame
                         .insert((*render_entity, *visible_entity));
@@ -435,18 +429,20 @@ pub(crate) fn specialize_shadows(
 pub fn queue_shadows(
     render_mesh_instances: Res<RenderMeshInstances>,
     render_materials: Res<ErasedRenderAssets<PreparedPointCloudMaterial>>,
-    render_material_instances: Res<RenderPointCloudMaterialInstances>,
-    render_point_cloud_instances: Res<RenderPointCloudInstances>,
-    render_point_cloud_chunk_instances: Res<RenderPointCloudChunkInstances>,
+    (render_material_instances, render_point_cloud_instances, render_point_cloud_chunk_instances): (
+        Res<RenderPointCloudMaterialInstances>,
+        Res<RenderPointCloudInstances>,
+        Res<RenderPointCloudChunkInstances>,
+    ),
     mut shadow_render_phases: ResMut<ViewBinnedChunksRenderPhases<ShadowChunk>>,
     _gpu_preprocessing_support: Res<GpuPreprocessingSupport>,
     mesh_allocator: Res<MeshAllocator>,
     view_light_entities: Query<(&LightEntity, &ExtractedView, Option<&RenderLayers>)>,
-    mut shadow_map_visible_entities: Query<&mut RenderShadowMapVisiblePointCloudEntities>,
     shadow_map_visible_entities_query: Query<&RenderShadowMapVisibleEntities>,
     specialized_material_pipeline_cache: Res<SpecializedShadowMaterialPipelineCache>,
     mut pending_shadow_queues: ResMut<PendingShadowQueues>,
     dirty_specializations: Res<PointCloudDirtySpecializations>,
+    mut chunk_instances_queued_this_iteration_scratch_space: Local<EntityHashMap<MainEntity>>,
 ) {
     for (light_entity, extracted_view_light, maybe_view_render_layers) in view_light_entities {
         let Some(shadow_phase) =
@@ -454,28 +450,6 @@ pub fn queue_shadows(
         else {
             continue;
         };
-
-        let LightEntity::Directional {
-            light_entity: directional_light_entity,
-            cascade_index: _,
-        } = light_entity
-        else {
-            continue;
-        };
-
-        let Ok(mut shadow_map_visible_entities) =
-            shadow_map_visible_entities.get_mut(*directional_light_entity)
-        else {
-            warn!(
-                "RenderShadowMapVisiblePointCloudEntities not found for light entity {:?}",
-                directional_light_entity
-            );
-            continue;
-        };
-        let render_visible_point_cloud_entities = shadow_map_visible_entities
-            .subviews
-            .entry(extracted_view_light.retained_view_entity)
-            .or_default();
 
         let Some(view_specialized_material_pipeline_cache) =
             specialized_material_pipeline_cache.get(&extracted_view_light.retained_view_entity)
@@ -505,9 +479,6 @@ pub fn queue_shadows(
             visible_entities_class,
         ) {
             shadow_phase.remove(*render_entity, *main_entity);
-
-            // Updates the visible point cloud entities.
-            render_visible_point_cloud_entities.remove_visible_chunk(*main_entity);
         }
 
         // Now iterate through all newly-visible entities and those needing respecialization.
@@ -515,6 +486,7 @@ pub fn queue_shadows(
             extracted_view_light.retained_view_entity,
             visible_entities_class,
             &view_pending_shadow_queues.prev_frame,
+            &mut chunk_instances_queued_this_iteration_scratch_space,
         ) {
             let Some(&(pipeline_id, draw_function)) =
                 view_specialized_material_pipeline_cache.get(render_entity)
@@ -634,73 +606,6 @@ pub fn queue_shadows(
                 },
                 (*render_entity, *visible_entity),
             );
-            // Updates the visible point cloud entities.
-            render_visible_point_cloud_entities.add_visible_chunk(
-                RenderVisiblePointCloudChunkEntity {
-                    topology: render_point_cloud_chunk_instance.topology.clone(),
-                    entity: *render_entity,
-                    main_entity: *visible_entity,
-                    root_entity: render_point_cloud_chunk_instance.root_entity,
-                },
-            );
-        }
-    }
-}
-
-/// Returns the [`RenderShadowMapVisibleEntities`] table corresponding to the
-/// given [`LightEntity`].
-fn get_shadow_map_visible_entities<'w, 's: 'w>(
-    shadow_map_visible_entities_query: &'w Query<'w, 's, &'_ RenderShadowMapVisibleEntities>,
-    light_entity: &'_ LightEntity,
-    extracted_view_light: &'_ ExtractedView,
-) -> &'w RenderVisibleEntities {
-    match light_entity {
-        LightEntity::Directional { light_entity, .. } => {
-            let retained_view_entity = extracted_view_light.retained_view_entity;
-            &shadow_map_visible_entities_query
-                .get(*light_entity)
-                .expect("Failed to get directional light visible entities")
-                .subviews
-                .get(&retained_view_entity)
-                .expect("Failed to get directional light visible entities for cascade")
-                .1
-        }
-        LightEntity::Point {
-            light_entity,
-            face_index,
-        } => {
-            // We replace the auxiliary entity with `PLACEHOLDER`
-            // because all cubemap views for a single point light
-            // currently share the same set of visible entities.
-            let retained_view_entity = RetainedViewEntity {
-                main_entity: extracted_view_light.retained_view_entity.main_entity,
-                auxiliary_entity: None,
-                subview_index: *face_index as u32,
-            };
-            &shadow_map_visible_entities_query
-                .get(*light_entity)
-                .expect("Failed to get point light visible entities")
-                .subviews
-                .get(&retained_view_entity)
-                .expect("Failed to get point light visible entity for face")
-                .1
-        }
-        LightEntity::Spot { light_entity } => {
-            // We replace the auxiliary entity with `PLACEHOLDER`
-            // because all shadow maps for a single spot light
-            // currently share the same set of visible entities.
-            let retained_view_entity = RetainedViewEntity {
-                main_entity: extracted_view_light.retained_view_entity.main_entity,
-                auxiliary_entity: None,
-                subview_index: 0,
-            };
-            &shadow_map_visible_entities_query
-                .get(*light_entity)
-                .expect("Failed to get spot light visible entities")
-                .subviews
-                .get(&retained_view_entity)
-                .expect("Failed to get spot light visible entity for view")
-                .1
         }
     }
 }

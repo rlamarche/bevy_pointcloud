@@ -87,8 +87,7 @@ use crate::{
         PreparedPointCloudMaterial, PrepassAlphaMaskDrawFunction, PrepassFragmentShader,
         PrepassOpaqueDepthOnlyDrawFunction, PrepassOpaqueDrawFunction, PrepassVertexShader,
         RenderPointCloudChunkInstances, RenderPointCloudInstances,
-        RenderPointCloudMaterialInstances, RenderVisiblePointCloudChunkEntity,
-        RenderVisiblePointCloudEntities, SetMaterialBindGroup, SetPointCloudBindGroup,
+        RenderPointCloudMaterialInstances, SetMaterialBindGroup, SetPointCloudBindGroup,
         SpecializedPointCloudPipeline, SpecializedPointCloudPipelines, SplatPipelineKey,
     },
     PointCloudTopologyKind,
@@ -1220,10 +1219,6 @@ pub(crate) fn specialize_prepass_material_meshes(
                 // get the mesh from the chunk
                 let Some(mesh) = render_meshes.get(render_point_cloud_chunk_instance.mesh_asset_id)
                 else {
-                    warn!(
-                        "render_meshes not found for asset id {:?} in prepass",
-                        render_point_cloud_chunk_instance.mesh_asset_id
-                    );
                     view_pending_prepass_mesh_material_queues
                         .current_frame
                         .insert((*render_entity, *visible_entity));
@@ -1441,9 +1436,11 @@ pub(crate) fn specialize_prepass_material_meshes(
 
 pub fn queue_prepass_material_meshes(
     render_materials: Res<ErasedRenderAssets<PreparedPointCloudMaterial>>,
-    render_material_instances: Res<RenderPointCloudMaterialInstances>,
-    render_point_cloud_instances: Res<RenderPointCloudInstances>,
-    render_point_cloud_chunk_instances: Res<RenderPointCloudChunkInstances>,
+    (render_material_instances, render_point_cloud_instances, render_point_cloud_chunk_instances): (
+        Res<RenderPointCloudMaterialInstances>,
+        Res<RenderPointCloudInstances>,
+        Res<RenderPointCloudChunkInstances>,
+    ),
     mesh_allocator: Res<MeshAllocator>,
     mut opaque_prepass_render_phases: ResMut<ViewBinnedChunksRenderPhases<Opaque3dChunkPrepass>>,
     mut alpha_mask_prepass_render_phases: ResMut<
@@ -1453,16 +1450,13 @@ pub fn queue_prepass_material_meshes(
     mut alpha_mask_deferred_render_phases: ResMut<
         ViewBinnedChunksRenderPhases<AlphaMask3dChunkDeferred>,
     >,
-    mut views: Query<(
-        &ExtractedView,
-        &RenderVisibleEntities,
-        &mut RenderVisiblePointCloudEntities,
-    )>,
+    mut views: Query<(&ExtractedView, &RenderVisibleEntities)>,
     specialized_material_pipeline_cache: Res<SpecializedPrepassMaterialPipelineCache>,
     mut pending_prepass_mesh_material_queues: ResMut<PendingPrepassMeshMaterialQueues>,
     dirty_specializations: Res<PointCloudDirtySpecializations>,
+    mut chunk_instances_queued_this_iteration_scratch_space: Local<EntityHashMap<MainEntity>>,
 ) {
-    for (extracted_view, visible_entities, mut render_visible_point_cloud_entities) in &mut views {
+    for (extracted_view, visible_entities) in &mut views {
         let (
             mut opaque_phase,
             mut alpha_mask_phase,
@@ -1521,9 +1515,6 @@ pub fn queue_prepass_material_meshes(
             if let Some(ref mut alpha_mask_deferred_phase) = alpha_mask_deferred_phase {
                 alpha_mask_deferred_phase.remove(*render_entity, *main_entity);
             }
-
-            // Updates the visible point cloud entities.
-            render_visible_point_cloud_entities.remove_visible_chunk(*main_entity);
         }
 
         // Now iterate through all newly-visible entities and those needing respecialization.
@@ -1531,6 +1522,7 @@ pub fn queue_prepass_material_meshes(
             extracted_view.retained_view_entity,
             visible_entities_class,
             &view_pending_prepass_mesh_material_queues.prev_frame,
+            &mut chunk_instances_queued_this_iteration_scratch_space,
         ) {
             let Some(&(_, pipeline_id, draw_function)) =
                 view_specialized_material_pipeline_cache.get(render_entity)
@@ -1629,15 +1621,6 @@ pub fn queue_prepass_material_meshes(
                             OpaqueChunkNoLightmap3dBinKey::from(render_point_cloud_chunk_instance),
                             (*render_entity, *visible_entity),
                         );
-                        // Updates the visible point cloud entities.
-                        render_visible_point_cloud_entities.add_visible_chunk(
-                            RenderVisiblePointCloudChunkEntity {
-                                topology: render_point_cloud_chunk_instance.topology.clone(),
-                                entity: *render_entity,
-                                main_entity: *visible_entity,
-                                root_entity: render_point_cloud_chunk_instance.root_entity,
-                            },
-                        );
                     } else if let Some(opaque_phase) = opaque_phase.as_mut() {
                         let depth_only_draw_function = material
                             .properties
@@ -1661,15 +1644,6 @@ pub fn queue_prepass_material_meshes(
                             OpaqueChunkNoLightmap3dBinKey::from(render_point_cloud_chunk_instance),
                             (*render_entity, *visible_entity),
                         );
-                        // Updates the visible point cloud entities.
-                        render_visible_point_cloud_entities.add_visible_chunk(
-                            RenderVisiblePointCloudChunkEntity {
-                                topology: render_point_cloud_chunk_instance.topology.clone(),
-                                entity: *render_entity,
-                                main_entity: *visible_entity,
-                                root_entity: render_point_cloud_chunk_instance.root_entity,
-                            },
-                        );
                     }
                 }
                 RenderPhaseType::AlphaMask => {
@@ -1686,15 +1660,6 @@ pub fn queue_prepass_material_meshes(
                             OpaqueChunkNoLightmap3dBinKey::from(render_point_cloud_chunk_instance),
                             (*render_entity, *visible_entity),
                         );
-                        // Updates the visible point cloud entities.
-                        render_visible_point_cloud_entities.add_visible_chunk(
-                            RenderVisiblePointCloudChunkEntity {
-                                topology: render_point_cloud_chunk_instance.topology.clone(),
-                                entity: *render_entity,
-                                main_entity: *visible_entity,
-                                root_entity: render_point_cloud_chunk_instance.root_entity,
-                            },
-                        );
                     } else if let Some(alpha_mask_phase) = alpha_mask_phase.as_mut() {
                         alpha_mask_phase.add(
                             OpaqueChunkNoLightmap3dBatchSetKey {
@@ -1707,15 +1672,6 @@ pub fn queue_prepass_material_meshes(
                             },
                             OpaqueChunkNoLightmap3dBinKey::from(render_point_cloud_chunk_instance),
                             (*render_entity, *visible_entity),
-                        );
-                        // Updates the visible point cloud entities.
-                        render_visible_point_cloud_entities.add_visible_chunk(
-                            RenderVisiblePointCloudChunkEntity {
-                                topology: render_point_cloud_chunk_instance.topology.clone(),
-                                entity: *render_entity,
-                                main_entity: *visible_entity,
-                                root_entity: render_point_cloud_chunk_instance.root_entity,
-                            },
                         );
                     }
                 }
