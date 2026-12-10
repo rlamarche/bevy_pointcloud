@@ -28,7 +28,7 @@ pub use light::*;
 pub use resources::*;
 use stack::*;
 
-use crate::{PointCloud3d, PointCloudChunk3d, PointCloudServerSystems};
+use crate::{PointCloud3d, PointCloudChunk3d};
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, SystemSet)]
 pub enum PointCloudVisibilitySystems {
@@ -92,10 +92,7 @@ impl Plugin for PointCloudVisiblityPlugin {
                 PostUpdate,
                 (
                     PointCloudVisibilitySystems::CheckPointCloudNodesVisibility,
-                    // scheduled after [`PointCloudServerSystems`] to have the latest loaded meshes
-                    // available for rendering
                     PointCloudVisibilitySystems::UpdateViewVisibility
-                        .after(PointCloudServerSystems)
                         // before check light visibility so the shadows can work
                         .before(CheckLightVisibility),
                 )

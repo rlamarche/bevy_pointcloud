@@ -21,13 +21,15 @@ use bevy::{
 };
 use itertools::izip;
 
+#[cfg(feature = "server")]
+use crate::PointCloudLoadTasks;
 use crate::{
     compute_screen_pixel_radius, compute_visible_nodes_stack,
     visibility::{
         budget::PointCloudPointBudget, heap_guard::HeapGuard, stack::StackedPointCloudNodeEntity,
     },
     CameraView, GlobalVisiblePointCloudChunks, GlobalVisiblePointCloudNodes, PointCloud,
-    PointCloud3d, PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks, PointCloudTopology,
+    PointCloud3d, PointCloudChunk3d, PointCloudInstances, PointCloudTopology,
     PointCloudVisibilitySettings, ScreenPixelRadiusFilter, SkipPointCloudVisibility,
     VisiblePointCloudFlatEntities, VisiblePointCloudOctreeEntities,
 };
@@ -89,7 +91,7 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
         Option<&SkipPointCloudVisibility>,
     )>,
     point_clouds: Res<Assets<PointCloud>>,
-    mut point_cloud_load_tasks: ResMut<PointCloudLoadTasks>,
+    #[cfg(feature = "server")] mut point_cloud_load_tasks: ResMut<PointCloudLoadTasks>,
     mut priority_stack: Local<BinaryHeap<StackedPointCloudNodeEntity>>,
     _global_visible_point_cloud_nodes: ResMut<GlobalVisiblePointCloudNodes>,
     mut global_visible_point_cloud_chunks: ResMut<GlobalVisiblePointCloudChunks>,
@@ -287,6 +289,7 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
                     &mut priority_stack,
                     visible_point_cloud_octree_entities,
                     &entities_transform,
+                    #[cfg(feature = "server")]
                     &mut point_cloud_load_tasks,
                     false,
                 );
