@@ -65,8 +65,11 @@ impl Plugin for PointCloudServerPlugin {
             .init_resource::<PointCloudTracking>()
             .configure_sets(
                 PostUpdate,
-                // [`VisibilitySystems::CheckVisibility`] needs Aabb to do frustum culling
-                PointCloudServerSystems.before(VisibilitySystems::CheckVisibility),
+                PointCloudServerSystems
+                    // [`VisibilitySystems::CheckVisibility`] needs Aabb to do frustum culling
+                    .before(VisibilitySystems::CheckVisibility)
+                    // to have the latest loaded meshes available for rendering
+                    .before(PointCloudVisibilitySystems::UpdateViewVisibility),
             )
             .add_systems(
                 PostUpdate,

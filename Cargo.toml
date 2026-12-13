@@ -56,7 +56,7 @@ unused_qualifications = "warn"
 [features]
 default = ["las", "server", "http_source", "multi_threaded"]
 dev = ["bevy/dev", "bevy/embedded_watcher"]
-las = ["dep:las"]
+las = ["dep:las", "server"]
 server = ["dep:crossbeam-channel", "dep:priority-queue"]
 http_source = ["dep:ehttp"]
 multi_threaded = ["bevy/multi_threaded"]

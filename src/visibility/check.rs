@@ -5,12 +5,13 @@ use crate::{
         budget::PointCloudPointBudget, heap_guard::HeapGuard, stack::StackedPointCloudNodeEntity,
     },
     CascadesVisiblePointCloudEntities, ChildrenMask, GlobalVisiblePointCloudChunks,
-    GlobalVisiblePointCloudNodes, LoadRequestType, PointCloud, PointCloud3d, PointCloudChunk3d,
-    PointCloudInstances, PointCloudLoadTasks, PointCloudNodeStatus, PointCloudTopology,
-    PointCloudVisibilitySettings, PointCloudVisiblityPlugin, ScreenPixelRadiusFilter,
-    SkipPointCloudVisibility, VisiblePointCloudFlatEntities, VisiblePointCloudNodeEntity,
-    VisiblePointCloudOctreeEntities,
+    GlobalVisiblePointCloudNodes, PointCloud, PointCloud3d, PointCloudChunk3d, PointCloudInstances,
+    PointCloudNodeStatus, PointCloudTopology, PointCloudVisibilitySettings,
+    PointCloudVisiblityPlugin, ScreenPixelRadiusFilter, SkipPointCloudVisibility,
+    VisiblePointCloudFlatEntities, VisiblePointCloudNodeEntity, VisiblePointCloudOctreeEntities,
 };
+#[cfg(feature = "server")]
+use crate::{LoadRequestType, PointCloudLoadTasks};
 
 use bevy::{
     asset::Assets,
@@ -50,7 +51,7 @@ pub fn check_point_cloud_nodes_visibility(
         Option<&SkipPointCloudVisibility>,
     )>,
     point_clouds: Res<Assets<PointCloud>>,
-    mut point_cloud_load_tasks: ResMut<PointCloudLoadTasks>,
+    #[cfg(feature = "server")] mut point_cloud_load_tasks: ResMut<PointCloudLoadTasks>,
     mut priority_stack: Local<BinaryHeap<StackedPointCloudNodeEntity>>,
     mut global_visible_point_cloud_nodes: ResMut<GlobalVisiblePointCloudNodes>,
     mut global_visible_point_cloud_chunks: ResMut<GlobalVisiblePointCloudChunks>,
@@ -60,8 +61,11 @@ pub fn check_point_cloud_nodes_visibility(
 
     // TODO clear outside of here to prevent conflicts with lights (see
     // `check_point_cloud_nodes_dir_lights_visibility`)
-    point_cloud_load_tasks.hierarchy_heap.clear();
-    point_cloud_load_tasks.chunk_heap.clear();
+    #[cfg(feature = "server")]
+    {
+        point_cloud_load_tasks.hierarchy_heap.clear();
+        point_cloud_load_tasks.chunk_heap.clear();
+    }
 
     // Clear previous iteration visible point cloud nodes
     // TODO clear outside of here to prevent conflicts with lights (see
@@ -203,6 +207,7 @@ pub fn check_point_cloud_nodes_visibility(
             &mut priority_stack,
             &mut visible_point_cloud_octree_entities,
             &entities_transform,
+            #[cfg(feature = "server")]
             &mut point_cloud_load_tasks,
             false,
         );
@@ -315,7 +320,7 @@ pub fn compute_visible_nodes_stack(
     stack: &mut BinaryHeap<StackedPointCloudNodeEntity>,
     visible_point_cloud_entities: &mut VisiblePointCloudOctreeEntities,
     entities_transform: &EntityHashMap<&GlobalTransform>,
-    load_tasks: &mut PointCloudLoadTasks,
+    #[cfg(feature = "server")] load_tasks: &mut PointCloudLoadTasks,
     eager_stop: bool,
 ) {
     while let Some(StackedPointCloudNodeEntity {
@@ -397,6 +402,7 @@ pub fn compute_visible_nodes_stack(
                 match node.status {
                     PointCloudNodeStatus::Proxy => {
                         // always load sub hierarchy
+                        #[cfg(feature = "server")]
                         load_tasks.queue_load_request(
                             asset_id,
                             node.id,
@@ -410,6 +416,7 @@ pub fn compute_visible_nodes_stack(
                     PointCloudNodeStatus::Loaded => {
                         // load the chunk only if w're going to display it
                         if budget_check {
+                            #[cfg(feature = "server")]
                             load_tasks.queue_load_request(
                                 asset_id,
                                 node.id,
