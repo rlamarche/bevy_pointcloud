@@ -15,14 +15,16 @@ use bevy::{
     },
     log::{debug, info, warn},
     platform::collections::{HashMap, HashSet},
+    time::{Real, Time},
 };
 use ordered_float::OrderedFloat;
 
 use crate::{
-    ChildChunkOf, ErasedOctreeHierarchy, InsertNodeParams, InternalPointCloudEvent, NodeId,
-    OctreeTopology, PointCloud, PointCloudChunk, PointCloudChunk3d, PointCloudChunkOctreeNode,
-    PointCloudChunkTopology, PointCloudInstances, PointCloudNodeKey, PointCloudNodeStatus,
-    PointCloudServer, PointCloudServerSettings, PointCloudServerTotalSize, ServerPointClouds,
+    ChildChunkOf, CpuEvictionQueue, ErasedOctreeHierarchy, InsertNodeParams,
+    InternalPointCloudEvent, NodeId, OctreeTopology, PointCloud, PointCloudChunk,
+    PointCloudChunk3d, PointCloudChunkOctreeNode, PointCloudChunkTopology,
+    PointCloudCpuServerTotalSize, PointCloudInstances, PointCloudNodeKey, PointCloudNodeStatus,
+    PointCloudServer, PointCloudServerSettings, ServerPointClouds,
 };
 
 #[derive(Resource, Default)]
@@ -30,7 +32,9 @@ pub struct PointCloudLoadTasks {
     hierarchy_heap: BinaryHeap<WeightedPointCloudLoadTask>,
     chunk_heap: BinaryHeap<WeightedPointCloudLoadTask>,
     hierarchy_in_flight: HashSet<PointCloudNodeKey>,
-    chunk_in_flight: HashSet<PointCloudNodeKey>,
+    /// Maps an in-flight chunk load to the screen-space weight that motivated it, so the decoded
+    /// chunk can be tracked for eviction before any visibility pass has seen it.
+    chunk_in_flight: HashMap<PointCloudNodeKey, OrderedFloat<f32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -79,7 +83,7 @@ impl PointCloudLoadTasks {
                 }
             }
             LoadRequestType::Chunk => {
-                if !self.chunk_in_flight.contains(&key) {
+                if !self.chunk_in_flight.contains_key(&key) {
                     self.chunk_heap.push(WeightedPointCloudLoadTask(
                         PointCloudLoadTask {
                             asset_id: id,
@@ -90,6 +94,21 @@ impl PointCloudLoadTasks {
                 }
             }
         }
+    }
+
+    /// Returns the screen-space weight of the highest-priority chunk load request still pending,
+    /// without removing it from the queue. Used by CPU eviction to decide whether an already
+    /// CPU-resident chunk is clearly less important than one still waiting to be decoded, even
+    /// while both are currently visible.
+    ///
+    /// Reflects the previous visibility pass' queue (`PointCloudServerSystems` runs before
+    /// `PointCloudVisibilitySystems::CheckPointCloudNodesVisibility`, which clears and rebuilds
+    /// this queue), so it lags one frame behind the current camera position. This is a reasonable
+    /// trade-off: the one case this matters most — CPU budget staying exceeded for many
+    /// consecutive frames — is exactly where the queue is left untouched across frames, because
+    /// `process_chunk_loads`'s own CPU budget gate returns before draining it.
+    pub fn highest_chunk_load_weight(&self) -> Option<OrderedFloat<f32>> {
+        self.chunk_heap.peek().map(|task| task.1)
     }
 }
 
@@ -143,7 +162,9 @@ pub fn handle_internal_point_cloud_events(
     mut chunks: ResMut<Assets<PointCloudChunk>>,
     mut load_tasks: ResMut<PointCloudLoadTasks>,
     mut server_point_clouds: ResMut<ServerPointClouds>,
+    mut cpu_eviction_queue: ResMut<CpuEvictionQueue>,
     point_cloud_instances: Res<PointCloudInstances>,
+    time: Res<Time<Real>>,
     mut commands: Commands,
 ) {
     // clone `server.data` because we need to borrow server as mutable in the loop
@@ -250,8 +271,8 @@ pub fn handle_internal_point_cloud_events(
             } => {
                 let key = PointCloudNodeKey { id, node_id };
 
-                // update in flight hashset
-                load_tasks.chunk_in_flight.remove(&key);
+                // update in flight map, keeping the weight that motivated this load
+                let load_weight = load_tasks.chunk_in_flight.remove(&key);
 
                 let Some(mut point_cloud) = point_clouds.get_mut(id) else {
                     warn!("No asset found for {:?}, unable to store node data.", id);
@@ -306,8 +327,46 @@ pub fn handle_internal_point_cloud_events(
                 // get again the node immutably
                 let node = octree.get_node(node_id).unwrap(); // was valid just above
 
+                // A non-root node whose parent chunk isn't CPU-resident means the parent was
+                // evicted after this chunk's load was dispatched but before it completed (CPU
+                // eviction's own leaf-first guard, plus the parent-residency check in
+                // `process_chunk_loads`, make this exceedingly unlikely, but we must not fall
+                // through to the "no resident parent" branch below, which would otherwise
+                // misinterpret this child as the octree root and corrupt the point cloud's
+                // displayed root chunk). Drop the chunk instead; it will be re-requested
+                // (together with its parent) on the next visibility pass.
+                if let Some(parent_id) = node.parent_id
+                    && !octree
+                        .get_node(parent_id)
+                        .is_some_and(|parent| parent.chunk_handle.is_some())
+                {
+                    warn!(
+                        "Dropping just-loaded chunk for node {:?}: its parent is no longer CPU-resident",
+                        node_id
+                    );
+                    chunks.remove(chunk_handle.id());
+                    if let Some(node) = octree.get_node_mut(node_id) {
+                        node.chunk_handle = None;
+                    }
+                    continue;
+                }
+
+                // Track at decode time: a chunk whose node left the view during the decode would
+                // otherwise never be counted nor evictable. Fresh timestamp = grace period.
+                if node.depth != 0 {
+                    cpu_eviction_queue.record_visible_node(
+                        (id, chunk_handle.id()).into(),
+                        time.elapsed().as_millis(),
+                        load_weight.map_or(0.0, |weight| weight.0),
+                        node.depth,
+                    );
+                }
+
                 if let Some(point_cloud_entities) = point_cloud_instances.get(&id) {
                     for (&point_cloud_entity, chunks) in point_cloud_entities.iter() {
+                        // The guard above already confirmed that if `node.parent_id` is set, the
+                        // parent's `chunk_handle` is resident, so this let-chain cannot fall
+                        // through to the `else` branch for a genuine non-root node.
                         if let Some(parent_node_id) = node.parent_id
                             && let Some(parent_hierarchy_node) = octree.get_node(parent_node_id)
                             && let Some(parent_handle_id) = &parent_hierarchy_node.chunk_handle
@@ -359,7 +418,7 @@ pub fn process_point_cloud_load_tasks(
     mut load_tasks: ResMut<PointCloudLoadTasks>,
     mut point_cloud_assets: ResMut<Assets<PointCloud>>,
     mut server: ResMut<PointCloudServer>,
-    point_cloud_server_total_size: Res<PointCloudServerTotalSize>,
+    point_cloud_cpu_server_total_size: Res<PointCloudCpuServerTotalSize>,
     settings: Res<PointCloudServerSettings>,
 ) {
     // ========== Process hierarchy loads ==========
@@ -376,7 +435,7 @@ pub fn process_point_cloud_load_tasks(
         &mut point_cloud_assets,
         &mut server,
         settings.max_concurrent_chunks_load_task,
-        &point_cloud_server_total_size,
+        &point_cloud_cpu_server_total_size,
         &settings,
     );
 }
@@ -451,18 +510,18 @@ fn process_chunk_loads(
     point_cloud_assets: &mut Assets<PointCloud>,
     server: &mut PointCloudServer,
     max_concurrent: usize,
-    point_cloud_total_size: &PointCloudServerTotalSize,
+    point_cloud_cpu_total_size: &PointCloudCpuServerTotalSize,
     // TODO fallback if plugin not enabled ?
     settings: &PointCloudServerSettings,
 ) {
-    // do not try to load nodes if max memory is reached
-    if point_cloud_total_size.total_size > settings.max_size {
+    // do not decode new chunks into CPU memory if the CPU budget is already exceeded
+    if point_cloud_cpu_total_size.total_size > settings.max_cpu_size {
         return;
     }
 
     while load_tasks.chunk_in_flight.len() < max_concurrent {
         // Pop highest weight task
-        let Some(WeightedPointCloudLoadTask(task, ..)) = load_tasks.chunk_heap.pop() else {
+        let Some(WeightedPointCloudLoadTask(task, weight)) = load_tasks.chunk_heap.pop() else {
             break; // no more tasks
         };
 
@@ -472,7 +531,7 @@ fn process_chunk_loads(
         };
 
         // Check if this load is not already processed
-        if load_tasks.chunk_in_flight.contains(&key) {
+        if load_tasks.chunk_in_flight.contains_key(&key) {
             continue;
         }
 
@@ -500,8 +559,17 @@ fn process_chunk_loads(
             continue;
         };
 
-        // Check that we still need to load this chunk
-        let should_load = node.chunk_handle.is_none();
+        // Check that we still need to load this chunk, and that its parent chunk (if any) is
+        // still CPU-resident. Without the parent check, a child's load request queued while its
+        // parent was loaded could still be dispatched after the parent gets CPU-evicted later the
+        // same frame; by the time `ChunkLoaded` lands, the parent's `chunk_handle` would read as
+        // `None`, and the event handler would misinterpret the child as the octree root.
+        let should_load = node.chunk_handle.is_none()
+            && node.parent_id.is_none_or(|parent_id| {
+                octree
+                    .get_node(parent_id)
+                    .is_some_and(|parent| parent.chunk_handle.is_some())
+            });
 
         if !should_load {
             continue;
@@ -513,8 +581,9 @@ fn process_chunk_loads(
             continue;
         }
 
-        // Set in flight
-        load_tasks.chunk_in_flight.insert(key);
+        // Set in flight, keeping the weight that motivated this load: it is the chunk's eviction
+        // priority until the next visibility pass can give it a fresh one.
+        load_tasks.chunk_in_flight.insert(key, weight);
     }
 }
 

@@ -94,10 +94,12 @@ fn main() {
         .init_resource::<DayCycle>()
         .insert_resource(UiTheme(create_dark_theme()))
         .insert_resource(PointCloudServerSettings {
-            max_size: 512 * 1024 * 1024, // 512 MB
+            max_size: 512 * 1024 * 1024,      // 512 MB
+            max_cpu_size: 1024 * 1024 * 1024, // 1 GB
             max_frame_upload_size: None,
             max_concurrent_hierarchy_load_task: 4,
             max_concurrent_chunks_load_task: 8,
+            ..default()
         })
         .add_systems(
             Startup,

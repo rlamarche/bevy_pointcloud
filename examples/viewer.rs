@@ -68,10 +68,14 @@ fn main() {
         .add_plugins(PanOrbitCameraPlugin)
         .add_plugins(PointCloudPlugin::default())
         .insert_resource(PointCloudServerSettings {
-            max_size: 1024 * 1024 * 1024,                 // 1024 MiB
+            // max_size: 1024 * 1024 * 1024,                 // 1024 MiB
+            // max_cpu_size: 2 * 1024 * 1024 * 1024,         // 2048 MiB
+            max_size: 64 * 1024 * 1024,                   // 8 MiB
+            max_cpu_size: 128 * 1024 * 1024,              // 16 MiB
             max_frame_upload_size: Some(8 * 1024 * 1024), // 8 MiB per frame
             max_concurrent_hierarchy_load_task: 4,
             max_concurrent_chunks_load_task: 8,
+            ..default()
         })
         .insert_resource(config)
         .add_systems(
