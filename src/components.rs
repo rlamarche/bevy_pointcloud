@@ -230,32 +230,30 @@ impl FromWorld for ChildChunkOf {
 #[reflect(Component, FromWorld, Default, Serialize, Deserialize)]
 pub struct ChildrenChunks(Vec<Entity>);
 
-/// A [material](Material) used for rendering a [`Mesh3d`].
+/// A [material](PointCloudMaterial) used for rendering a [`PointCloud3d`].
 ///
-/// See [`Material`] for general information about 3D materials and how to implement your own
-/// materials.
-///
-/// [`Mesh3d`]: bevy_mesh::Mesh3d
+/// See [`PointCloudMaterial`] for general information about point cloud materials and how to
+/// implement your own materials.
 ///
 /// # Example
 ///
-/// ```
-/// # use bevy_pbr::{Material, MeshMaterial3d, StandardMaterial};
-/// # use bevy_ecs::prelude::*;
-/// # use bevy_mesh::{Mesh, Mesh3d};
-/// # use bevy_color::palettes::basic::RED;
-/// # use bevy_asset::Assets;
-/// # use bevy_math::primitives::Capsule3d;
+/// ```ignore
+/// # use bevy_pointcloud::{PointCloudMaterial3d, PointCloud3d, SimplePointCloudMaterial};
+/// # use bevy::ecs::prelude::*;
+/// # use bevy::asset::{AssetServer, Assets};
+/// # use bevy::color::palettes::basic::RED;
 /// #
-/// // Spawn an entity with a mesh using `StandardMaterial`.
+/// // Spawn an entity with a point cloud using `SimplePointCloudMaterial`.
 /// fn setup(
 ///     mut commands: Commands,
-///     mut meshes: ResMut<Assets<Mesh>>,
-///     mut materials: ResMut<Assets<StandardMaterial>>,
+///     mut materials: ResMut<Assets<SimplePointCloudMaterial>>,
+///     asset_server: Res<AssetServer>,
 /// ) {
+///     let point_cloud_handle = asset_server.load("pointclouds/lion_takanawa.copc.laz");
+///
 ///     commands.spawn((
-///         Mesh3d(meshes.add(Capsule3d::default())),
-///         MeshMaterial3d(materials.add(StandardMaterial {
+///         PointCloud3d(point_cloud_handle),
+///         PointCloudMaterial3d(materials.add(SimplePointCloudMaterial {
 ///             base_color: RED.into(),
 ///             ..Default::default()
 ///         })),
