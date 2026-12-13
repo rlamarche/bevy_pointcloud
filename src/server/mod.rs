@@ -5,10 +5,7 @@ mod octree_loader;
 mod resources;
 mod task;
 
-use std::{
-    cmp::Reverse,
-    sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard},
-};
+use std::sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 
 use bevy::{
     app::{Plugin, PostUpdate},
@@ -17,24 +14,20 @@ use bevy::{
         error::BevyError,
         resource::Resource,
         schedule::{IntoScheduleConfigs, SystemSet},
-        system::{Commands, Query, Res, ResMut},
         world::FromWorld,
     },
-    log::{debug, error, warn},
-    mesh::{Mesh, Mesh3d},
+    log::{error, warn},
     platform::{collections::HashMap, sync::RwLock},
     prelude::{Deref, DerefMut},
     reflect::Reflect,
     tasks::IoTaskPool,
-    time::{Real, Time},
 };
 use crossbeam_channel::{Receiver, Sender};
-use priority_queue::PriorityQueue;
 use thiserror::Error;
 
 use crate::{
-    NodeId, PointCloud, PointCloudChunk, PointCloudInstances, PointCloudNode, PointCloudNodeKey,
-    PointCloudNodeStatus, PointCloudVisibilitySystems, VisiblePointCloudOctreeEntities,
+    NodeId, PointCloud, PointCloudNode, PointCloudNodeKey, PointCloudNodeStatus,
+    PointCloudVisibilitySystems,
 };
 
 pub use byte_source::*;
@@ -59,13 +52,25 @@ pub struct PointCloudServerPlugin {
 
 impl Plugin for PointCloudServerPlugin {
     fn build(&self, app: &mut bevy::app::App) {
-        app.insert_resource(self.settings.clone())
+        let mut settings = self.settings.clone();
+        if settings.max_cpu_size < settings.max_size {
+            warn!(
+                "max_cpu_size ({} bytes) is smaller than max_size ({} bytes); a GPU-resident \
+                 chunk's mesh is always also CPU-resident, so clamping max_cpu_size up to max_size.",
+                settings.max_cpu_size, settings.max_size
+            );
+            settings.max_cpu_size = settings.max_size;
+        }
+
+        app.insert_resource(settings)
             .init_resource::<PointCloudServer>()
             .init_resource::<ServerPointClouds>()
             .init_resource::<PointCloudServerTotalSize>()
+            .init_resource::<PointCloudCpuServerTotalSize>()
             .init_resource::<PointCloudLoadTasks>()
             .init_resource::<GpuUploadQueue>()
             .init_resource::<GpuEvictionQueue>()
+            .init_resource::<CpuEvictionQueue>()
             .configure_sets(
                 PostUpdate,
                 // TODO: after [`VisibilitySystems::CheckVisibility`] or before [`AssetEventSystems`]
@@ -80,7 +85,11 @@ impl Plugin for PointCloudServerPlugin {
                     handle_internal_point_cloud_events
                         .before(PointCloudVisibilitySystems::CheckPointCloudNodesVisibility),
                     cleanup_loaders,
-                    (update_gpu_upload_and_evict_queues, load_evict_chunk_meshes)
+                    (
+                        update_gpu_upload_and_evict_queues,
+                        load_evict_chunk_meshes,
+                        evict_cpu_chunks,
+                    )
                         .chain()
                         .in_set(PointCloudServerSystems),
                     process_point_cloud_load_tasks
@@ -94,20 +103,39 @@ impl Plugin for PointCloudServerPlugin {
 pub struct PointCloudServerSettings {
     /// Maximum total GPU memory budget allocated to managed point cloud chunks (in bytes).
     pub max_size: usize,
+    /// Maximum total CPU memory budget allocated to managed point cloud chunks' decoded mesh
+    /// payloads (in bytes). Since GPU upload clones from the CPU-resident mesh, this must be
+    /// greater than or equal to `max_size`; a smaller value is clamped up with a warning when
+    /// the plugin is built.
+    pub max_cpu_size: usize,
     /// Maximum amount of chunk mesh data uploaded to GPU memory in a single frame (in bytes).
     /// The highest-priority chunk in a frame is exempt from this per-frame cap.
     pub max_frame_upload_size: Option<usize>,
     pub max_concurrent_hierarchy_load_task: usize,
     pub max_concurrent_chunks_load_task: usize,
+    /// Minimum relative margin (e.g. `0.1` = 10%) a GPU-resident chunk's screen-space weight must
+    /// be *below* an upload candidate's weight before it is evicted to make room for it. Without
+    /// this margin, two chunks with near-identical weight (e.g. settling camera damping, or a
+    /// per-frame visibility budget boundary) can repeatedly swap which one is evicted, causing
+    /// visible flickering between siblings.
+    pub eviction_weight_margin: f32,
+    /// Minimum time (in milliseconds) a chunk must have gone unseen before it becomes eligible
+    /// for eviction purely because it is stale. A chunk that briefly drops out of the visible set
+    /// for a single frame (e.g. at a per-frame point/node visibility budget boundary) is not
+    /// immediately evicted and reloaded next frame; it must stay unseen for at least this long.
+    pub eviction_grace_period_ms: u128,
 }
 
 impl Default for PointCloudServerSettings {
     fn default() -> Self {
         Self {
-            max_size: 512 * 1024 * 1024, // 512 MiB
+            max_size: 512 * 1024 * 1024,      // 512 MiB
+            max_cpu_size: 1024 * 1024 * 1024, // 1 GiB
             max_frame_upload_size: None,
             max_concurrent_hierarchy_load_task: 4,
             max_concurrent_chunks_load_task: 8,
+            eviction_weight_margin: 0.1,
+            eviction_grace_period_ms: 250,
         }
     }
 }
@@ -479,218 +507,4 @@ pub(crate) enum InternalPointCloudEvent {
         node_id: NodeId,
         error: String,
     },
-}
-
-/// This resource contains a priority queue to determine which nodes to evict first.
-/// Nodes that are seen less recently are first in this queue.
-#[derive(Resource, Default)]
-pub struct PointCloudEvictionQueue {
-    pub eviction_queue: PriorityQueue<PointCloudNodeKey, Reverse<u128>>,
-}
-
-/// Updates GPU upload and eviction queues for server-managed point clouds,
-/// and recomputes total GPU memory used by resident managed chunks.
-pub fn update_gpu_upload_and_evict_queues(
-    mut views: Query<&VisiblePointCloudOctreeEntities>,
-    server_point_clouds: Res<ServerPointClouds>,
-    mut gpu_upload_queue: ResMut<GpuUploadQueue>,
-    mut gpu_eviction_queue: ResMut<GpuEvictionQueue>,
-    mut point_cloud_server_total_size: ResMut<PointCloudServerTotalSize>,
-    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
-    time: Res<Time<Real>>,
-) {
-    // Clear upload queue each frame; keep eviction timestamps across frames.
-    gpu_upload_queue.clear();
-
-    let now_elapsed = time.elapsed().as_millis();
-
-    for visible_point_cloud_octree_entities in &mut views {
-        for point_cloud_entity in visible_point_cloud_octree_entities.entities.values() {
-            if !server_point_clouds
-                .ids
-                .contains(&point_cloud_entity.asset_id)
-            {
-                continue;
-            }
-
-            for node_entity in &point_cloud_entity.node_entities {
-                if let Some(chunk_id) = node_entity.chunk_id
-                    && let Some(chunk) = point_cloud_chunks.get(chunk_id)
-                {
-                    if chunk.mesh.is_some() && chunk.mesh_handle.is_none() {
-                        gpu_upload_queue.push_or_upgrade(
-                            (point_cloud_entity.asset_id, chunk_id).into(),
-                            node_entity.weight,
-                            now_elapsed,
-                            chunk.depth(),
-                        );
-                    }
-                    if chunk.mesh_handle.is_some() {
-                        gpu_eviction_queue.record_visible_node(
-                            (point_cloud_entity.asset_id, chunk_id).into(),
-                            now_elapsed,
-                            node_entity.weight,
-                            chunk.depth(),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    // Recompute GPU memory usage from currently resident managed chunks and prune stale entries.
-    let mut total_size = 0;
-    gpu_eviction_queue.eviction_queue.retain(|key, _| {
-        if !server_point_clouds.ids.contains(&key.id) {
-            return false;
-        }
-        match point_cloud_chunks.get(key.chunk_id) {
-            Some(chunk) if chunk.mesh_handle.is_some() => {
-                total_size += chunk.vertex_buffer_size;
-                true
-            }
-            _ => false,
-        }
-    });
-    point_cloud_server_total_size.total_size = total_size;
-}
-
-/// Uploads ready meshes for managed chunks within global and per-frame GPU budgets,
-/// evicting lower-priority resident chunks when necessary.
-fn load_evict_chunk_meshes(
-    settings: Res<PointCloudServerSettings>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut point_cloud_chunks: ResMut<Assets<PointCloudChunk>>,
-    mut point_cloud_server_total_size: ResMut<PointCloudServerTotalSize>,
-    mut gpu_upload_queue: ResMut<GpuUploadQueue>,
-    mut gpu_eviction_queue: ResMut<GpuEvictionQueue>,
-    point_cloud_instances: Res<PointCloudInstances>,
-    mut commands: Commands,
-) {
-    let mut uploaded_this_frame: usize = 0;
-
-    while let Some((key, upload_priority)) = gpu_upload_queue.pop_highest_priority() {
-        let Some(chunk) = point_cloud_chunks.get(key.chunk_id) else {
-            continue;
-        };
-
-        if chunk.mesh_handle.is_some() {
-            warn!("Chunk in gpu upload queue is already uploaded.");
-            continue;
-        }
-
-        if chunk.mesh.is_none() {
-            warn!("Chunk in gpu upload queue has no mesh.");
-            continue;
-        }
-
-        let vertex_buffer_size = chunk.vertex_buffer_size;
-
-        // Enforce per-frame upload budget for all chunks after the highest-priority one.
-        if uploaded_this_frame > 0
-            && let Some(max_frame_size) = settings.max_frame_upload_size
-            && uploaded_this_frame.saturating_add(vertex_buffer_size) > max_frame_size
-        {
-            debug!(
-                "Reached per-frame upload budget ({} / {} bytes); deferring remaining chunks.",
-                uploaded_this_frame, max_frame_size
-            );
-            break;
-        }
-
-        // Evict older or lower-weight chunks until enough global budget is available.
-        while point_cloud_server_total_size
-            .total_size
-            .saturating_add(vertex_buffer_size)
-            > settings.max_size
-        {
-            let Some((evict_key, _)) =
-                gpu_eviction_queue.pop_eviction_candidate_if(|_, eviction_priority| {
-                    if eviction_priority.last_seen_elapsed < upload_priority.last_seen_elapsed {
-                        debug!(
-                            "Evicting because last_seen_elapsed {} < {}",
-                            eviction_priority.last_seen_elapsed, upload_priority.last_seen_elapsed
-                        );
-                        true
-                    } else if eviction_priority.weight < upload_priority.weight {
-                        debug!(
-                            "Evicting because weight {} < {}",
-                            eviction_priority.weight, upload_priority.weight
-                        );
-                        true
-                    } else {
-                        debug!(
-                            "Stop evicting because weight {} >= {}",
-                            eviction_priority.weight, upload_priority.weight
-                        );
-                        false
-                    }
-                })
-            else {
-                break;
-            };
-
-            let Some(mut deallocating_chunk) = point_cloud_chunks.get_mut(evict_key.chunk_id)
-            else {
-                warn!("Deallocating chunk is missing");
-                continue;
-            };
-
-            if deallocating_chunk.mesh_handle.take().is_some() {
-                point_cloud_server_total_size.total_size = point_cloud_server_total_size
-                    .total_size
-                    .saturating_sub(deallocating_chunk.vertex_buffer_size);
-                debug!("Deallocated chunk {:?}", evict_key.id);
-            }
-        }
-
-        if point_cloud_server_total_size
-            .total_size
-            .saturating_add(vertex_buffer_size)
-            > settings.max_size
-        {
-            debug!("Not enough memory to load more chunks.");
-            break;
-        }
-
-        let Some(mut chunk) = point_cloud_chunks.get_mut(key.chunk_id) else {
-            warn!("Chunk is missing");
-            continue;
-        };
-        let Some(mesh) = chunk.mesh.as_ref() else {
-            warn!("Mesh is missing");
-            continue;
-        };
-
-        let mesh_handle = meshes.add(mesh.clone());
-        chunk.mesh_handle = Some(mesh_handle.clone());
-
-        // Track the chunk as soon as it is resident: it may leave the view before the next
-        // queue update, and an untracked chunk is never evicted nor counted in the budget.
-        gpu_eviction_queue.record_visible_node(
-            key.clone(),
-            upload_priority.last_seen_elapsed,
-            upload_priority.weight.0,
-            upload_priority.depth,
-        );
-
-        point_cloud_server_total_size.total_size = point_cloud_server_total_size
-            .total_size
-            .saturating_add(vertex_buffer_size);
-        uploaded_this_frame = uploaded_this_frame.saturating_add(vertex_buffer_size);
-
-        debug!("Allocated chunk {:?}", key.id);
-
-        if chunk.depth() == 0
-            && let Some(point_cloud_entities) = point_cloud_instances.get(&key.id)
-        {
-            for (_, chunks) in point_cloud_entities.iter() {
-                if let Some(&chunk_entity) = chunks.get(&key.chunk_id) {
-                    commands
-                        .entity(chunk_entity)
-                        .insert(Mesh3d(mesh_handle.clone()));
-                }
-            }
-        }
-    }
 }

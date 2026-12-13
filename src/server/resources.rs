@@ -1,4 +1,7 @@
-use std::cmp::Reverse;
+use std::{
+    cmp::Reverse,
+    ops::{Deref, DerefMut},
+};
 
 use bevy::{asset::AssetId, ecs::resource::Resource, platform::collections::HashSet};
 use ordered_float::OrderedFloat;
@@ -98,6 +101,11 @@ impl GpuUploadQueue {
     pub fn len(&self) -> usize {
         self.queue.len()
     }
+
+    /// Returns `true` if the chunk is currently queued for GPU upload.
+    pub fn contains(&self, key: &PointCloudChunkKey) -> bool {
+        self.queue.get(key).is_some()
+    }
 }
 
 /// Eviction priority key for a GPU-resident octree node.
@@ -114,14 +122,15 @@ pub struct NodeEvictionPriority {
     pub depth: Reverse<u32>,
 }
 
-/// Queue of GPU-resident point cloud chunks ordered for eviction.
-#[derive(Resource, Default)]
-pub struct GpuEvictionQueue {
+/// Point cloud chunks ordered for eviction: the oldest unseen node, then the smallest
+/// screen-space weight, then the deepest node pop first.
+#[derive(Default)]
+pub struct EvictionQueue {
     pub(crate) eviction_queue: PriorityQueue<PointCloudChunkKey, Reverse<NodeEvictionPriority>>,
 }
 
-impl GpuEvictionQueue {
-    /// Marks a visible node as seen at `now_elapsed` and updates its screen-space weight.
+impl EvictionQueue {
+    /// Marks a node as seen at `now_elapsed` and updates its screen-space weight.
     /// The weight of an earlier frame is replaced. When the node is recorded several times in the
     /// same frame (several views), the larger weight is kept.
     pub fn record_visible_node(
@@ -155,14 +164,6 @@ impl GpuEvictionQueue {
         }
     }
 
-    /// Updates only the `last_seen_elapsed` timestamp for an already queued node
-    /// without altering its stored `weight`.
-    pub fn touch_last_seen(&mut self, key: &PointCloudChunkKey, now_elapsed: u128) -> bool {
-        self.eviction_queue.change_priority_by(key, |reverse_prio| {
-            reverse_prio.0.last_seen_elapsed = now_elapsed;
-        })
-    }
-
     /// Pops the highest-priority node to evict, along with its eviction priority metadata.
     pub fn pop_eviction_candidate(&mut self) -> Option<(PointCloudChunkKey, NodeEvictionPriority)> {
         self.eviction_queue
@@ -170,18 +171,87 @@ impl GpuEvictionQueue {
             .map(|(key, Reverse(priority))| (key, priority))
     }
 
-    /// Pops the highest-priority eviction candidate only if `predicate` returns `true`.
-    /// Leaves the node in the queue if the predicate rejects it.
-    pub fn pop_eviction_candidate_if<F>(
+    /// Pops the highest-priority candidate for which `predicate` returns `true`, skipping past
+    /// (but keeping in the queue, at their original priority) any higher-priority candidates
+    /// that fail it.
+    ///
+    /// The scan matters because the eviction predicates are *not* monotonic with the queue's own
+    /// ordering (recency, then weight, then depth): "is this chunk a leaf" is a structural
+    /// property of the octree, and "is this chunk clearly worse than the chunk that wants its
+    /// memory" mixes staleness with a weight comparison against one specific candidate. Stopping
+    /// at the topmost entry would let a single rejected candidate sit at the top of the queue
+    /// forever, silently blocking eviction of perfectly evictable chunks right behind it.
+    pub fn pop_first_evictable<F>(
         &mut self,
-        predicate: F,
+        mut predicate: F,
     ) -> Option<(PointCloudChunkKey, NodeEvictionPriority)>
     where
-        F: FnOnce(&PointCloudChunkKey, &NodeEvictionPriority) -> bool,
+        F: FnMut(&PointCloudChunkKey, &NodeEvictionPriority) -> bool,
     {
-        self.eviction_queue
-            .pop_if(|key, Reverse(priority)| predicate(key, priority))
-            .map(|(key, Reverse(priority))| (key, priority))
+        let mut skipped = Vec::new();
+
+        let found = loop {
+            let Some((key, Reverse(priority))) = self.eviction_queue.pop() else {
+                break None;
+            };
+            if predicate(&key, &priority) {
+                break Some((key, priority));
+            }
+            skipped.push((key, Reverse(priority)));
+        };
+
+        for (key, priority) in skipped {
+            self.eviction_queue.push(key, priority);
+        }
+
+        found
+    }
+}
+
+/// Queue of GPU-resident point cloud chunks ordered for eviction.
+#[derive(Resource, Default)]
+pub struct GpuEvictionQueue(pub(crate) EvictionQueue);
+
+impl Deref for GpuEvictionQueue {
+    type Target = EvictionQueue;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for GpuEvictionQueue {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Queue of CPU-resident point cloud chunks (chunks with a decoded `mesh`) ordered for eviction
+/// from CPU memory.
+#[derive(Resource, Default)]
+pub struct CpuEvictionQueue {
+    pub(crate) queue: EvictionQueue,
+    /// Highest screen-space weight among chunks still waiting to be CPU-decoded this frame (see
+    /// [`PointCloudLoadTasks::highest_chunk_load_weight`](crate::PointCloudLoadTasks::highest_chunk_load_weight)).
+    /// Set once per frame directly by callers. Lets eviction free room for a pending chunk that
+    /// clearly outweighs an already CPU-resident one, even while both are visible — without this,
+    /// a low-weight chunk that stays continuously visible can never be evicted (its
+    /// `last_seen_elapsed` never goes stale), permanently starving a more important chunk that
+    /// shares the same frustum.
+    pub(crate) highest_pending_load_weight: Option<OrderedFloat<f32>>,
+}
+
+impl Deref for CpuEvictionQueue {
+    type Target = EvictionQueue;
+
+    fn deref(&self) -> &Self::Target {
+        &self.queue
+    }
+}
+
+impl DerefMut for CpuEvictionQueue {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.queue
     }
 }
 
@@ -201,7 +271,7 @@ mod tests {
     #[test]
     fn child_is_evicted_before_parent_on_equal_weights() {
         let (parent, child) = (key(1), key(2));
-        let mut queue = GpuEvictionQueue::default();
+        let mut queue = EvictionQueue::default();
         queue.record_visible_node(parent.clone(), 10, f32::MAX, 1);
         queue.record_visible_node(child.clone(), 10, f32::MAX, 2);
 
@@ -222,7 +292,7 @@ mod tests {
 
     #[test]
     fn eviction_weight_follows_the_current_frame() {
-        let mut queue = GpuEvictionQueue::default();
+        let mut queue = EvictionQueue::default();
         queue.record_visible_node(key(1), 10, f32::MAX, 1);
         // Same frame, another view: the larger weight is kept.
         queue.record_visible_node(key(1), 10, 5.0, 1);
@@ -231,5 +301,37 @@ mod tests {
         let (_, priority) = queue.pop_eviction_candidate().unwrap();
         assert_eq!(priority.weight, OrderedFloat(5.0));
         assert_eq!(priority.last_seen_elapsed, 20);
+    }
+
+    #[test]
+    fn pop_first_evictable_skips_rejected_older_entries() {
+        let (old_non_leaf, newer_leaf) = (key(1), key(2));
+        let mut queue = EvictionQueue::default();
+        queue.record_visible_node(old_non_leaf.clone(), 10, f32::MAX, 1);
+        queue.record_visible_node(newer_leaf.clone(), 20, f32::MAX, 2);
+
+        // `old_non_leaf` is older, so it would normally be popped first, but it fails the
+        // predicate (simulating a non-leaf chunk with a still-resident child). The scan must
+        // keep going instead of stopping at the first rejection.
+        let (evicted, _) = queue
+            .pop_first_evictable(|key, _| *key == newer_leaf)
+            .expect("a later, evictable candidate should still be found");
+        assert_eq!(evicted, newer_leaf);
+
+        // The rejected candidate is still in the queue, at its original priority.
+        assert_eq!(queue.pop_eviction_candidate().unwrap().0, old_non_leaf);
+    }
+
+    #[test]
+    fn pop_first_evictable_returns_none_and_restores_queue_when_nothing_matches() {
+        let mut queue = EvictionQueue::default();
+        queue.record_visible_node(key(1), 10, f32::MAX, 1);
+        queue.record_visible_node(key(2), 20, f32::MAX, 2);
+
+        assert!(queue.pop_first_evictable(|_, _| false).is_none());
+
+        // Both candidates are still present, in their original priority order.
+        assert_eq!(queue.pop_eviction_candidate().unwrap().0, key(1));
+        assert_eq!(queue.pop_eviction_candidate().unwrap().0, key(2));
     }
 }

@@ -1,16 +1,31 @@
 use bevy::{
-    asset::AssetEvent,
+    asset::{AssetEvent, Assets},
     ecs::{
         message::MessageReader,
         resource::Resource,
-        system::{Res, ResMut},
+        system::{Commands, Query, Res, ResMut},
     },
+    log::{debug, warn},
+    mesh::{Mesh, Mesh3d},
+    time::{Real, Time},
 };
+use ordered_float::OrderedFloat;
 
-use crate::{PointCloud, PointCloudServer, ServerPointClouds};
+use crate::{
+    CpuEvictionQueue, GpuEvictionQueue, GpuUploadQueue, NodeEvictionPriority, NodeUploadPriority,
+    PointCloud, PointCloudChunk, PointCloudChunkKey, PointCloudInstances, PointCloudLoadTasks,
+    PointCloudServer, PointCloudServerSettings, ServerPointClouds, VisiblePointCloudOctreeEntities,
+};
 
 #[derive(Resource, Default)]
 pub struct PointCloudServerTotalSize {
+    pub(crate) total_size: usize,
+}
+
+/// Tracks total bytes of CPU-resident chunk payloads (`PointCloudChunk::mesh`) across all
+/// server-managed chunks, independently of their GPU residency.
+#[derive(Resource, Default)]
+pub struct PointCloudCpuServerTotalSize {
     pub(crate) total_size: usize,
 }
 
@@ -26,5 +41,436 @@ pub fn cleanup_loaders(
             loaders.remove(id);
             server_point_clouds.ids.remove(id);
         }
+    }
+}
+
+/// Updates GPU and CPU upload/eviction queues for server-managed point clouds,
+/// and recomputes total GPU and CPU memory used by resident managed chunks.
+pub fn update_gpu_upload_and_evict_queues(
+    mut views: Query<&VisiblePointCloudOctreeEntities>,
+    server_point_clouds: Res<ServerPointClouds>,
+    mut gpu_upload_queue: ResMut<GpuUploadQueue>,
+    mut gpu_eviction_queue: ResMut<GpuEvictionQueue>,
+    mut cpu_eviction_queue: ResMut<CpuEvictionQueue>,
+    mut point_cloud_server_total_size: ResMut<PointCloudServerTotalSize>,
+    mut point_cloud_cpu_server_total_size: ResMut<PointCloudCpuServerTotalSize>,
+    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
+    point_cloud_load_tasks: Res<PointCloudLoadTasks>,
+    time: Res<Time<Real>>,
+) {
+    // Clear upload queue each frame; keep eviction timestamps across frames.
+    gpu_upload_queue.clear();
+    // Lags one frame behind the current camera (see `highest_chunk_load_weight`'s doc comment),
+    // which is fine: the case this matters for — CPU budget staying exceeded over many
+    // consecutive frames — is exactly when this queue is left untouched frame to frame.
+    cpu_eviction_queue.highest_pending_load_weight =
+        point_cloud_load_tasks.highest_chunk_load_weight();
+
+    let now_elapsed = time.elapsed().as_millis();
+
+    for visible_point_cloud_octree_entities in &mut views {
+        for point_cloud_entity in visible_point_cloud_octree_entities.entities.values() {
+            if !server_point_clouds
+                .ids
+                .contains(&point_cloud_entity.asset_id)
+            {
+                continue;
+            }
+
+            for node_entity in &point_cloud_entity.node_entities {
+                if let Some(chunk_id) = node_entity.chunk_id
+                    && let Some(chunk) = point_cloud_chunks.get(chunk_id)
+                {
+                    if chunk.mesh.is_some() && chunk.mesh_handle.is_none() {
+                        gpu_upload_queue.push_or_upgrade(
+                            (point_cloud_entity.asset_id, chunk_id).into(),
+                            node_entity.weight,
+                            now_elapsed,
+                            chunk.depth(),
+                        );
+                    }
+                    if chunk.mesh_handle.is_some() {
+                        gpu_eviction_queue.record_visible_node(
+                            (point_cloud_entity.asset_id, chunk_id).into(),
+                            now_elapsed,
+                            node_entity.weight,
+                            chunk.depth(),
+                        );
+                    }
+                    // Never track the octree root for CPU eviction: it has no parent to fall
+                    // back to and is always attached directly to the point cloud entity.
+                    if chunk.mesh.is_some() && chunk.depth() != 0 {
+                        cpu_eviction_queue.record_visible_node(
+                            (point_cloud_entity.asset_id, chunk_id).into(),
+                            now_elapsed,
+                            node_entity.weight,
+                            chunk.depth(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Recompute GPU memory usage from currently resident managed chunks and prune stale entries.
+    let mut total_size = 0;
+    gpu_eviction_queue.eviction_queue.retain(|key, _| {
+        if !server_point_clouds.ids.contains(&key.id) {
+            return false;
+        }
+        match point_cloud_chunks.get(key.chunk_id) {
+            Some(chunk) if chunk.mesh_handle.is_some() => {
+                total_size += chunk.vertex_buffer_size;
+                true
+            }
+            _ => false,
+        }
+    });
+    point_cloud_server_total_size.total_size = total_size;
+
+    // Recompute CPU memory usage from currently resident managed chunks and prune stale entries.
+    let mut cpu_total_size = 0;
+    cpu_eviction_queue.eviction_queue.retain(|key, _| {
+        if !server_point_clouds.ids.contains(&key.id) {
+            return false;
+        }
+        match point_cloud_chunks.get(key.chunk_id) {
+            Some(chunk) if chunk.mesh.is_some() => {
+                cpu_total_size += chunk.vertex_buffer_size;
+                true
+            }
+            _ => false,
+        }
+    });
+    point_cloud_cpu_server_total_size.total_size = cpu_total_size;
+}
+
+/// Returns `true` if a resident `candidate` (whoever holds the memory) is clearly worse than
+/// `reference` (whoever wants it): either stale by at least
+/// [`PointCloudServerSettings::eviction_grace_period_ms`], or of lower screen-space weight by at
+/// least [`PointCloudServerSettings::eviction_weight_margin`].
+///
+/// Both thresholds exist to avoid flicker: without them, two chunks with near-identical priority
+/// (e.g. a settling camera, or a per-frame visibility budget boundary admitting a different
+/// sibling from one frame to the next) can repeatedly swap which one is resident. Shared by both
+/// GPU eviction (`reference` is a specific upload candidate) and CPU eviction (`reference` is
+/// `(now_elapsed, highest pending load weight)`, using `f32::NEG_INFINITY` when nothing is
+/// pending so only the staleness branch can fire).
+fn is_clearly_worse(
+    candidate_last_seen_elapsed: u128,
+    candidate_weight: f32,
+    reference_last_seen_elapsed: u128,
+    reference_weight: f32,
+    settings: &PointCloudServerSettings,
+) -> bool {
+    let staleness_ms = reference_last_seen_elapsed.saturating_sub(candidate_last_seen_elapsed);
+    staleness_ms >= settings.eviction_grace_period_ms
+        || candidate_weight * (1.0 + settings.eviction_weight_margin) < reference_weight
+}
+
+/// Returns `true` if the GPU-resident chunk described by `eviction_priority` should be evicted to
+/// make room for the chunk about to be uploaded with `upload_priority` (see [`is_clearly_worse`]).
+fn is_gpu_evictable(
+    eviction_priority: &NodeEvictionPriority,
+    upload_priority: &NodeUploadPriority,
+    settings: &PointCloudServerSettings,
+) -> bool {
+    let evictable = is_clearly_worse(
+        eviction_priority.last_seen_elapsed,
+        eviction_priority.weight.0,
+        upload_priority.last_seen_elapsed,
+        upload_priority.weight.0,
+        settings,
+    );
+    debug!(
+        "GPU {}evictable: candidate (last_seen={}, weight={}) vs upload candidate \
+         (last_seen={}, weight={})",
+        if evictable { "" } else { "not " },
+        eviction_priority.last_seen_elapsed,
+        eviction_priority.weight,
+        upload_priority.last_seen_elapsed,
+        upload_priority.weight
+    );
+    evictable
+}
+
+/// Uploads ready meshes for managed chunks within global and per-frame GPU budgets,
+/// evicting lower-priority resident chunks when necessary.
+pub(crate) fn load_evict_chunk_meshes(
+    settings: Res<PointCloudServerSettings>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut point_cloud_chunks: ResMut<Assets<PointCloudChunk>>,
+    mut point_cloud_server_total_size: ResMut<PointCloudServerTotalSize>,
+    mut gpu_upload_queue: ResMut<GpuUploadQueue>,
+    mut gpu_eviction_queue: ResMut<GpuEvictionQueue>,
+    point_cloud_instances: Res<PointCloudInstances>,
+    mut commands: Commands,
+) {
+    let mut uploaded_this_frame: usize = 0;
+
+    while let Some((key, upload_priority)) = gpu_upload_queue.pop_highest_priority() {
+        let Some(chunk) = point_cloud_chunks.get(key.chunk_id) else {
+            continue;
+        };
+
+        if chunk.mesh_handle.is_some() {
+            warn!("Chunk in gpu upload queue is already uploaded.");
+            continue;
+        }
+
+        if chunk.mesh.is_none() {
+            warn!("Chunk in gpu upload queue has no mesh.");
+            continue;
+        }
+
+        let vertex_buffer_size = chunk.vertex_buffer_size;
+
+        // Enforce per-frame upload budget for all chunks after the highest-priority one.
+        if uploaded_this_frame > 0
+            && let Some(max_frame_size) = settings.max_frame_upload_size
+            && uploaded_this_frame.saturating_add(vertex_buffer_size) > max_frame_size
+        {
+            debug!(
+                "Reached per-frame upload budget ({} / {} bytes); deferring remaining chunks.",
+                uploaded_this_frame, max_frame_size
+            );
+            break;
+        }
+
+        // Evict older or lower-weight chunks until enough global budget is available.
+        while point_cloud_server_total_size
+            .total_size
+            .saturating_add(vertex_buffer_size)
+            > settings.max_size
+        {
+            let Some((evict_key, _)) =
+                gpu_eviction_queue.pop_first_evictable(|_, eviction_priority| {
+                    is_gpu_evictable(eviction_priority, &upload_priority, &settings)
+                })
+            else {
+                break;
+            };
+
+            let Some(mut deallocating_chunk) = point_cloud_chunks.get_mut(evict_key.chunk_id)
+            else {
+                warn!("Deallocating chunk is missing");
+                continue;
+            };
+
+            if deallocating_chunk.mesh_handle.take().is_some() {
+                point_cloud_server_total_size.total_size = point_cloud_server_total_size
+                    .total_size
+                    .saturating_sub(deallocating_chunk.vertex_buffer_size);
+                debug!("Deallocated chunk {:?}", evict_key.id);
+            }
+        }
+
+        if point_cloud_server_total_size
+            .total_size
+            .saturating_add(vertex_buffer_size)
+            > settings.max_size
+        {
+            debug!("Not enough memory to load more chunks.");
+            break;
+        }
+
+        let Some(mut chunk) = point_cloud_chunks.get_mut(key.chunk_id) else {
+            warn!("Chunk is missing");
+            continue;
+        };
+        let Some(mesh) = chunk.mesh.as_ref() else {
+            warn!("Mesh is missing");
+            continue;
+        };
+
+        let mesh_handle = meshes.add(mesh.clone());
+        chunk.mesh_handle = Some(mesh_handle.clone());
+
+        // Track the chunk as soon as it is resident: it may leave the view before the next
+        // queue update, and an untracked chunk is never evicted nor counted in the budget.
+        gpu_eviction_queue.record_visible_node(
+            key.clone(),
+            upload_priority.last_seen_elapsed,
+            upload_priority.weight.0,
+            upload_priority.depth,
+        );
+
+        point_cloud_server_total_size.total_size = point_cloud_server_total_size
+            .total_size
+            .saturating_add(vertex_buffer_size);
+        uploaded_this_frame = uploaded_this_frame.saturating_add(vertex_buffer_size);
+
+        debug!("Allocated chunk {:?}", key.id);
+
+        if chunk.depth() == 0
+            && let Some(point_cloud_entities) = point_cloud_instances.get(&key.id)
+        {
+            for (_, chunks) in point_cloud_entities.iter() {
+                if let Some(&chunk_entity) = chunks.get(&key.chunk_id) {
+                    commands
+                        .entity(chunk_entity)
+                        .insert(Mesh3d(mesh_handle.clone()));
+                }
+            }
+        }
+    }
+}
+
+/// Returns `true` if the chunk identified by `key` can be freed from CPU memory right now: it
+/// must be clearly worse (see [`is_clearly_worse`]) than `(now_elapsed, pending_load_weight)` —
+/// otherwise a chunk that stays continuously visible (never going stale) could never be evicted,
+/// even to make room for a far more important one sharing the same frustum. Must also have a
+/// decoded mesh, no pending GPU upload, not be the octree root (which has no parent to fall back
+/// to), and have no CPU-resident child chunk (eviction is always leaf-first, so despawning its
+/// entity can never cascade through `ChildrenChunks`' `linked_spawn` into a still-loaded
+/// descendant).
+///
+/// A GPU-resident chunk is eligible (dropping it frees both budgets): GPU eviction only runs for a
+/// pending upload, and none can be pending while the CPU budget blocks every decode.
+fn is_cpu_evictable(
+    key: &PointCloudChunkKey,
+    eviction_priority: &NodeEvictionPriority,
+    now_elapsed: u128,
+    pending_load_weight: Option<OrderedFloat<f32>>,
+    settings: &PointCloudServerSettings,
+    point_cloud_chunks: &Assets<PointCloudChunk>,
+    point_clouds: &Assets<PointCloud>,
+    gpu_upload_queue: &GpuUploadQueue,
+) -> bool {
+    // No pending load uses -infinity as the reference weight, so only the staleness branch of
+    // `is_clearly_worse` can fire.
+    let evictable = is_clearly_worse(
+        eviction_priority.last_seen_elapsed,
+        eviction_priority.weight.0,
+        now_elapsed,
+        pending_load_weight.map_or(f32::NEG_INFINITY, |w| w.0),
+        settings,
+    );
+
+    if !evictable {
+        debug!(
+            "CPU not evictable: candidate (last_seen={}, weight={}) vs now={} and pending load \
+             weight={:?}",
+            eviction_priority.last_seen_elapsed,
+            eviction_priority.weight,
+            now_elapsed,
+            pending_load_weight
+        );
+        return false;
+    }
+
+    let Some(chunk) = point_cloud_chunks.get(key.chunk_id) else {
+        return false;
+    };
+
+    if chunk.mesh.is_none() || chunk.depth() == 0 {
+        return false;
+    }
+
+    if gpu_upload_queue.contains(key) {
+        return false;
+    }
+
+    let Some(chunk_node) = chunk.topology.as_octree() else {
+        return false;
+    };
+
+    let Some(octree) = point_clouds
+        .get(key.id)
+        .and_then(|point_cloud| point_cloud.topology.as_octree())
+    else {
+        return false;
+    };
+
+    let Some(node) = octree.get_node(chunk_node.node_id) else {
+        return false;
+    };
+
+    !node.children_mask.iter_one_bits().any(|child_index| {
+        octree
+            .get_node(node.children[child_index as usize])
+            .is_some_and(|child| child.chunk_handle.is_some())
+    })
+}
+
+/// Evicts CPU-resident chunk payloads (decoded `mesh`) once the CPU memory budget
+/// ([`PointCloudServerSettings::max_cpu_size`]) is exceeded, freeing the oldest/lowest-priority
+/// leaf chunks first. Resets the owning [`PointCloudNode::chunk_handle`] to `None` so the
+/// existing visibility pass (`compute_visible_nodes_stack`) naturally re-queues a reload the
+/// next time the node becomes visible.
+pub(crate) fn evict_cpu_chunks(
+    settings: Res<PointCloudServerSettings>,
+    mut point_cloud_chunks: ResMut<Assets<PointCloudChunk>>,
+    mut point_clouds: ResMut<Assets<PointCloud>>,
+    mut point_cloud_cpu_server_total_size: ResMut<PointCloudCpuServerTotalSize>,
+    mut point_cloud_server_total_size: ResMut<PointCloudServerTotalSize>,
+    mut cpu_eviction_queue: ResMut<CpuEvictionQueue>,
+    gpu_upload_queue: Res<GpuUploadQueue>,
+    point_cloud_instances: Res<PointCloudInstances>,
+    time: Res<Time<Real>>,
+    mut commands: Commands,
+) {
+    let now_elapsed = time.elapsed().as_millis();
+    let pending_load_weight = cpu_eviction_queue.highest_pending_load_weight;
+
+    while point_cloud_cpu_server_total_size.total_size > settings.max_cpu_size {
+        let Some((key, _)) = cpu_eviction_queue.pop_first_evictable(|key, priority| {
+            is_cpu_evictable(
+                key,
+                priority,
+                now_elapsed,
+                pending_load_weight,
+                &settings,
+                &point_cloud_chunks,
+                &point_clouds,
+                &gpu_upload_queue,
+            )
+        }) else {
+            debug!("CPU memory budget still exceeded, but no chunk is currently evictable.");
+            break;
+        };
+
+        let Some(chunk) = point_cloud_chunks.get(key.chunk_id) else {
+            continue;
+        };
+
+        let freed = chunk.vertex_buffer_size;
+        let was_gpu_resident = chunk.mesh_handle.is_some();
+        let Some(node_id) = chunk.topology.as_octree().map(|node| node.node_id) else {
+            continue;
+        };
+
+        if let Some(mut point_cloud) = point_clouds.get_mut(key.id)
+            && let Some(octree) = point_cloud.topology.as_octree_mut()
+            && let Some(node) = octree.get_node_mut(node_id)
+        {
+            node.chunk_handle = None;
+        }
+
+        if let Some(point_cloud_entities) = point_cloud_instances.get(&key.id) {
+            for (_, chunks) in point_cloud_entities.iter() {
+                if let Some(&chunk_entity) = chunks.get(&key.chunk_id) {
+                    // `is_cpu_evictable` guarantees this chunk has no CPU-resident child, so
+                    // `ChildrenChunks`' `linked_spawn` cascade is always a no-op here.
+                    commands.entity(chunk_entity).despawn();
+                }
+            }
+        }
+
+        // Dropping the chunk asset (and its entity above) releases the last strong handle to its
+        // GPU mesh, so a GPU-resident chunk frees both budgets at once.
+        point_cloud_chunks.remove(key.chunk_id);
+
+        point_cloud_cpu_server_total_size.total_size = point_cloud_cpu_server_total_size
+            .total_size
+            .saturating_sub(freed);
+
+        if was_gpu_resident {
+            point_cloud_server_total_size.total_size = point_cloud_server_total_size
+                .total_size
+                .saturating_sub(freed);
+        }
+
+        debug!("CPU-evicted chunk {:?}", key.id);
     }
 }

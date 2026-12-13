@@ -6,11 +6,10 @@ use crate::{
     },
     CascadesVisiblePointCloudEntities, ChildrenMask, GlobalVisiblePointCloudChunks,
     GlobalVisiblePointCloudNodes, LoadRequestType, NodeId, PointCloud, PointCloud3d,
-    PointCloudChunk,
-    PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks, PointCloudNodeStatus,
-    PointCloudTopology, PointCloudVisibilitySettings, PointCloudVisiblityPlugin,
-    ScreenPixelRadiusFilter, SkipPointCloudVisibility, VisiblePointCloudFlatEntities,
-    VisiblePointCloudNodeEntity, VisiblePointCloudOctreeEntities,
+    PointCloudChunk, PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks,
+    PointCloudNodeStatus, PointCloudTopology, PointCloudVisibilitySettings,
+    PointCloudVisiblityPlugin, ScreenPixelRadiusFilter, SkipPointCloudVisibility,
+    VisiblePointCloudFlatEntities, VisiblePointCloudNodeEntity, VisiblePointCloudOctreeEntities,
 };
 
 use bevy::{
@@ -335,14 +334,12 @@ pub fn compute_screen_pixel_radius(
 
             let center = transform.affine().transform_point3a(aabb.center);
             let camera_center = Into::<Vec3A>::into(camera_view.global_transform.translation());
-            let distance = (center - camera_center).length();
+            // No `f32::MAX` sentinel when the camera is inside the bounding sphere: tied weights
+            // can never be ranked against each other, which blocks eviction. Only avoid / 0.
+            let distance = (center - camera_center).length().max(1e-4);
 
             let slope = (perspective_projection.fov / 2.0).tan();
             let proj_factor = (0.5 * physical_target_size.y as f32) / (slope * distance);
-
-            if distance < scaled_radius {
-                return Some(f32::MAX);
-            }
 
             Some(scaled_radius * proj_factor)
         }
