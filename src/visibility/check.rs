@@ -5,7 +5,8 @@ use crate::{
         budget::PointCloudPointBudget, heap_guard::HeapGuard, stack::StackedPointCloudNodeEntity,
     },
     CascadesVisiblePointCloudEntities, ChildrenMask, GlobalVisiblePointCloudChunks,
-    GlobalVisiblePointCloudNodes, LoadRequestType, PointCloud, PointCloud3d, PointCloudChunk,
+    GlobalVisiblePointCloudNodes, LoadRequestType, NodeId, PointCloud, PointCloud3d,
+    PointCloudChunk,
     PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks, PointCloudNodeStatus,
     PointCloudTopology, PointCloudVisibilitySettings, PointCloudVisiblityPlugin,
     ScreenPixelRadiusFilter, SkipPointCloudVisibility, VisiblePointCloudFlatEntities,
@@ -28,7 +29,7 @@ use bevy::{
     },
     log::{info, warn},
     math::{UVec2, Vec3A},
-    platform::time::Instant,
+    platform::{collections::HashSet, time::Instant},
     time::{Real, Time},
     transform::prelude::*,
 };
@@ -240,6 +241,8 @@ pub fn update_point_clouds_visibility(
     mut global_visible_point_cloud_chunks: ResMut<GlobalVisiblePointCloudChunks>,
     point_cloud_instances: Res<PointCloudInstances>,
     point_cloud_chunks: Res<Assets<PointCloudChunk>>,
+    // nodes of the current point cloud having their mesh, reused to keep allocations
+    mut ready_nodes: Local<HashSet<NodeId>>,
 ) {
     // Clear previous iteration visible point cloud nodes
     // TODO prevent conflicts with lights (see `check_point_cloud_nodes_dir_lights_visibility`)
@@ -261,6 +264,9 @@ pub fn update_point_clouds_visibility(
                 continue;
             };
 
+            ready_nodes.clear();
+
+            // parents are always listed before their children
             for node_entity in &mut point_cloud_entity.node_entities {
                 let Some(chunk_instance) = point_cloud_instance.get(entity) else {
                     continue;
@@ -269,10 +275,15 @@ pub fn update_point_clouds_visibility(
                     && let Some(&chunk_entity) = chunk_instance.get(&chunk_id)
                 {
                     node_entity.entity = Some(chunk_entity);
-                    if let Some(chunk) = point_cloud_chunks.get(chunk_id)
+                    // a node is renderable only if its parent is renderable too
+                    if node_entity
+                        .parent_id
+                        .is_none_or(|parent_id| ready_nodes.contains(&parent_id))
+                        && let Some(chunk) = point_cloud_chunks.get(chunk_id)
                         && let Some(mesh_handle) = chunk.mesh_handle.as_ref()
                     {
                         node_entity.mesh_asset_id = Some(mesh_handle.id());
+                        ready_nodes.insert(node_entity.id);
                     }
 
                     global_visible_point_cloud_chunks.add_visible_chunk(
@@ -541,7 +552,6 @@ pub fn compute_visible_nodes_stack(
 /// entities. This allows the chunks' render phases to be queued later in the render world, exactly
 /// like standard meshes.
 pub fn set_visible_point_cloud_chunk_visibility(
-    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
     mut views: Query<
         (
             &VisiblePointCloudFlatEntities,
@@ -550,7 +560,7 @@ pub fn set_visible_point_cloud_chunk_visibility(
         ),
         With<Camera>,
     >,
-    mut entities: Query<(&mut ViewVisibility, Option<&PointCloudChunk3d>)>,
+    mut entities: Query<&mut ViewVisibility>,
 ) {
     for (
         visible_point_cloud_flat_entities,
@@ -573,7 +583,7 @@ pub fn set_visible_point_cloud_chunk_visibility(
 
             // Update Bevy's internal ViewVisibility component to mark this chunk as visible
             // this frame
-            if let Ok((mut view_visibility, _)) = entities.get_mut(chunk_entity) {
+            if let Ok(mut view_visibility) = entities.get_mut(chunk_entity) {
                 view_visibility.set_visible();
             }
         }
@@ -591,18 +601,8 @@ pub fn set_visible_point_cloud_chunk_visibility(
 
                     // Update Bevy's internal ViewVisibility component to mark this chunk as visible
                     // this frame.
-                    if let Ok((mut view_visibility, maybe_point_cloud_chunk_3d)) =
-                        entities.get_mut(chunk_entity)
-                    {
+                    if let Ok(mut view_visibility) = entities.get_mut(chunk_entity) {
                         view_visibility.set_visible();
-
-                        // Mark the chunk as visible only if the mesh is loaded to prevent inconsistencies in visible nodes texture.
-                        if let Some(point_cloud_chunk_3d) = maybe_point_cloud_chunk_3d
-                            && let Some(chunk) = point_cloud_chunks.get(point_cloud_chunk_3d)
-                            && chunk.mesh.is_some()
-                        {
-                            visible_chunk_list.push(chunk_entity);
-                        }
                     }
                 }
             }

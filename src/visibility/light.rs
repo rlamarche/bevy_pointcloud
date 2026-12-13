@@ -16,6 +16,7 @@ use bevy::{
     light::{cascade::Cascade, Cascades, DirectionalLight, DirectionalLightShadowMap},
     log::warn,
     math::{Rect, UVec2, Vec2},
+    platform::collections::HashSet,
     reflect::{std_traits::ReflectDefault, Reflect},
     transform::components::GlobalTransform,
 };
@@ -26,7 +27,7 @@ use crate::{
     visibility::{
         budget::PointCloudPointBudget, heap_guard::HeapGuard, stack::StackedPointCloudNodeEntity,
     },
-    CameraView, GlobalVisiblePointCloudChunks, GlobalVisiblePointCloudNodes, PointCloud,
+    CameraView, GlobalVisiblePointCloudChunks, GlobalVisiblePointCloudNodes, NodeId, PointCloud,
     PointCloud3d, PointCloudChunk, PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks,
     PointCloudTopology, PointCloudVisibilitySettings, ScreenPixelRadiusFilter,
     SkipPointCloudVisibility, VisiblePointCloudFlatEntities, VisiblePointCloudOctreeEntities,
@@ -96,6 +97,8 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
     point_cloud_instances: Res<PointCloudInstances>,
     point_cloud_chunks: Res<Assets<PointCloudChunk>>,
     shadow_map_config: Res<DirectionalLightShadowMap>,
+    // nodes of the current point cloud having their mesh, reused to keep allocations
+    mut ready_nodes: Local<HashSet<NodeId>>,
 ) {
     // for each view
     for (
@@ -313,6 +316,9 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
                         continue;
                     };
 
+                    ready_nodes.clear();
+
+                    // parents are always listed before their children
                     for node_entity in &mut point_cloud_entity.node_entities {
                         let Some(chunk_instance) = point_cloud_instance.get(entity) else {
                             continue;
@@ -321,10 +327,15 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
                             && let Some(&chunk_entity) = chunk_instance.get(&chunk_id)
                         {
                             node_entity.entity = Some(chunk_entity);
-                            if let Some(chunk) = point_cloud_chunks.get(chunk_id)
+                            // a node is renderable only if its parent is renderable too
+                            if node_entity
+                                .parent_id
+                                .is_none_or(|parent_id| ready_nodes.contains(&parent_id))
+                                && let Some(chunk) = point_cloud_chunks.get(chunk_id)
                                 && let Some(mesh_handle) = chunk.mesh_handle.as_ref()
                             {
                                 node_entity.mesh_asset_id = Some(mesh_handle.id());
+                                ready_nodes.insert(node_entity.id);
                             }
 
                             global_visible_point_cloud_chunks.add_visible_chunk(
