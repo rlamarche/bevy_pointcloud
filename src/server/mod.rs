@@ -522,6 +522,7 @@ pub fn update_gpu_upload_and_evict_queues(
                             (point_cloud_entity.asset_id, chunk_id).into(),
                             node_entity.weight,
                             now_elapsed,
+                            chunk.depth(),
                         );
                     }
                     if chunk.mesh_handle.is_some() {
@@ -529,6 +530,7 @@ pub fn update_gpu_upload_and_evict_queues(
                             (point_cloud_entity.asset_id, chunk_id).into(),
                             now_elapsed,
                             node_entity.weight,
+                            chunk.depth(),
                         );
                     }
                 }
@@ -662,6 +664,15 @@ fn load_evict_chunk_meshes(
 
         let mesh_handle = meshes.add(mesh.clone());
         chunk.mesh_handle = Some(mesh_handle.clone());
+
+        // Track the chunk as soon as it is resident: it may leave the view before the next
+        // queue update, and an untracked chunk is never evicted nor counted in the budget.
+        gpu_eviction_queue.record_visible_node(
+            key.clone(),
+            upload_priority.last_seen_elapsed,
+            upload_priority.weight.0,
+            upload_priority.depth,
+        );
 
         point_cloud_server_total_size.total_size = point_cloud_server_total_size
             .total_size
