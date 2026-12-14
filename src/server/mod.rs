@@ -92,8 +92,10 @@ impl Plugin for PointCloudServerPlugin {
                     )
                         .chain()
                         .in_set(PointCloudServerSystems),
+                    // after both the cameras and the directional light cascades have queued their
+                    // load requests for this frame
                     process_point_cloud_load_tasks
-                        .after(PointCloudVisibilitySystems::CheckPointCloudNodesVisibility),
+                        .after(PointCloudVisibilitySystems::CheckLightVisibility),
                 ),
             );
     }

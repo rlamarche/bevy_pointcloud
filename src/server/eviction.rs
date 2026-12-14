@@ -14,9 +14,10 @@ use bevy::{
 use ordered_float::OrderedFloat;
 
 use crate::{
-    CpuEvictionQueue, GpuEvictionQueue, GpuUploadQueue, NodeEvictionPriority, NodeUploadPriority,
-    PointCloud, PointCloudChunk, PointCloudChunkKey, PointCloudInstances, PointCloudLoadTasks,
-    PointCloudServer, PointCloudServerSettings, ServerPointClouds, VisiblePointCloudOctreeEntities,
+    CascadesVisiblePointCloudEntities, CpuEvictionQueue, GpuEvictionQueue, GpuUploadQueue,
+    NodeEvictionPriority, NodeUploadPriority, PointCloud, PointCloudChunk, PointCloudChunkKey,
+    PointCloudInstances, PointCloudLoadTasks, PointCloudServer, PointCloudServerSettings,
+    ServerPointClouds, VisiblePointCloudOctreeEntities,
 };
 
 #[derive(Resource, Default)]
@@ -49,7 +50,8 @@ pub fn cleanup_loaders(
 /// Updates GPU and CPU upload/eviction queues for server-managed point clouds,
 /// and recomputes total GPU and CPU memory used by resident managed chunks.
 pub fn update_gpu_upload_and_evict_queues(
-    mut views: Query<&VisiblePointCloudOctreeEntities>,
+    views: Query<&VisiblePointCloudOctreeEntities>,
+    lights: Query<&CascadesVisiblePointCloudEntities>,
     server_point_clouds: Res<ServerPointClouds>,
     mut gpu_upload_queue: ResMut<GpuUploadQueue>,
     mut gpu_eviction_queue: ResMut<GpuEvictionQueue>,
@@ -70,7 +72,18 @@ pub fn update_gpu_upload_and_evict_queues(
 
     let now_elapsed = time.elapsed().as_millis();
 
-    for visible_point_cloud_octree_entities in &mut views {
+    // Nodes seen by directional light cascades count as visible too: otherwise shadow-only chunks
+    // would be loaded by the light visibility pass, never uploaded, and evicted from CPU memory as
+    // stale right after, in a load/evict loop.
+    let light_views = lights.iter().flat_map(|cascades| {
+        cascades
+            .entities
+            .values()
+            .flatten()
+            .map(|(_, visible_point_cloud_octree_entities)| visible_point_cloud_octree_entities)
+    });
+
+    for visible_point_cloud_octree_entities in views.iter().chain(light_views) {
         for point_cloud_entity in visible_point_cloud_octree_entities.entities.values() {
             if !server_point_clouds
                 .ids

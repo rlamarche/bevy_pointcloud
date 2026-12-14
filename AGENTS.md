@@ -12,6 +12,7 @@
 - `src/point_cloud/topology/` — `OctreeTopology`, `PointCloudNode`, `NodeId` (slotmap-keyed).
 - `src/loader/` — format loaders (Potree, LAS, COPC) implementing `OctreeLoader`.
 - `src/visibility/check.rs` — `compute_visible_nodes_stack`, visibility-driven load queueing.
+- `src/visibility/light.rs` — directional light cascade visibility (same check/update split).
 - `src/visibility/budget.rs` — `PointCloudPointBudget`, `MAX_NODES` per-frame cap.
 - `src/render/prepare.rs`, `extract.rs`, `camera.rs` — render-world extraction & pipeline specialization.
 - `src/components.rs` — `ChildChunkOf`/`ChildrenChunks` entity relationship.
@@ -28,8 +29,12 @@
   upload/eviction always runs before CPU eviction in the same frame's system chain.
 - `max_cpu_size >= max_size` always (GPU upload clones from `chunk.mesh`, so GPU residency is a
   subset of CPU residency) — violations are clamped up with a `warn!` at plugin build time.
-- `PointCloudLoadTasks` heaps are fully cleared and rebuilt every visibility pass (priorities are
-  camera-dependent) — not tracked incrementally frame to frame.
+- `PointCloudLoadTasks` heaps are fully cleared (`clear_point_cloud_load_tasks`) and rebuilt every
+  frame by the camera pass then the directional light cascade pass (priorities are view-dependent)
+  — not tracked incrementally. `process_point_cloud_load_tasks` runs after both passes.
+- Camera and light visibility are both split in two: a traversal (`check_*`, queues loads) then an
+  `update_*` pass resolving chunk entities/meshes (`resolve_visible_chunks`). The server's
+  upload/eviction queues consume the union of camera and cascade visible nodes.
 
 ## Build & test
 

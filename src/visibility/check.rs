@@ -4,9 +4,8 @@ use crate::{
     visibility::{
         budget::PointCloudPointBudget, heap_guard::HeapGuard, stack::StackedPointCloudNodeEntity,
     },
-    CascadesVisiblePointCloudEntities, ChildrenMask, GlobalVisiblePointCloudChunks,
-    GlobalVisiblePointCloudNodes, LoadRequestType, NodeId, PointCloud, PointCloud3d,
-    PointCloudChunk, PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks,
+    CascadesVisiblePointCloudEntities, ChildrenMask, LoadRequestType, NodeId, PointCloud,
+    PointCloud3d, PointCloudChunk, PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks,
     PointCloudNodeStatus, PointCloudTopology, PointCloudVisibilitySettings,
     PointCloudVisiblityPlugin, ScreenPixelRadiusFilter, SkipPointCloudVisibility,
     VisiblePointCloudFlatEntities, VisiblePointCloudNodeEntity, VisiblePointCloudOctreeEntities,
@@ -58,6 +57,12 @@ pub fn update_removed_point_clouds_visibility(
     }
 }
 
+/// Clears pending load requests before the visibility passes (cameras, then directional light
+/// cascades) rebuild them: priorities are view-dependent, so the queues are rebuilt every frame.
+pub fn clear_point_cloud_load_tasks(mut point_cloud_load_tasks: ResMut<PointCloudLoadTasks>) {
+    point_cloud_load_tasks.clear();
+}
+
 pub fn check_point_cloud_nodes_visibility(
     mut diagnostics: Diagnostics,
     _time: Res<Time<Real>>,
@@ -79,10 +84,6 @@ pub fn check_point_cloud_nodes_visibility(
     mut priority_stack: Local<BinaryHeap<StackedPointCloudNodeEntity>>,
 ) {
     let start = Instant::now();
-
-    // TODO clear outside of here to prevent conflicts with lights (see
-    // `check_point_cloud_nodes_dir_lights_visibility`)
-    point_cloud_load_tasks.clear();
 
     // for each view
     for (
@@ -226,75 +227,61 @@ pub fn check_point_cloud_nodes_visibility(
     diagnostics.add_measurement(&PointCloudVisiblityPlugin::VISIBILITY_CHECK_TIME, || msecs);
 }
 
-/// Updates [`VisiblePointCloudOctreeEntities`], [`GlobalVisiblePointCloudNodes`] and [`GlobalVisiblePointCloudChunks`]
-/// with previsouly checked point cloud visibility for each views.
-/// It also fills the [`VisiblePointCloudNodeEntity::entity`] and [`VisiblePointCloudNodeEntity::mesh_asset_id`] fields
-/// (not done during the visiblity check to reduce lookups).
+/// Fills the [`VisiblePointCloudNodeEntity::entity`] and [`VisiblePointCloudNodeEntity::mesh_asset_id`]
+/// fields of each camera's previously checked visible nodes (not done during the visibility check
+/// to reduce lookups).
 pub fn update_point_clouds_visibility(
-    // TODO add a way to disable checking of a camera
-    mut views: Query<(
-        &VisiblePointCloudFlatEntities,
-        &mut VisiblePointCloudOctreeEntities,
-    )>,
-    mut global_visible_point_cloud_nodes: ResMut<GlobalVisiblePointCloudNodes>,
-    mut global_visible_point_cloud_chunks: ResMut<GlobalVisiblePointCloudChunks>,
+    mut views: Query<&mut VisiblePointCloudOctreeEntities>,
     point_cloud_instances: Res<PointCloudInstances>,
     point_cloud_chunks: Res<Assets<PointCloudChunk>>,
     // nodes of the current point cloud having their mesh, reused to keep allocations
     mut ready_nodes: Local<HashSet<NodeId>>,
 ) {
-    // Clear previous iteration visible point cloud nodes
-    // TODO prevent conflicts with lights (see `check_point_cloud_nodes_dir_lights_visibility`)
-    global_visible_point_cloud_nodes.clear();
-    global_visible_point_cloud_chunks.clear();
+    for mut visible_point_cloud_octree_entities in &mut views {
+        resolve_visible_chunks(
+            &mut visible_point_cloud_octree_entities,
+            &point_cloud_instances,
+            &point_cloud_chunks,
+            &mut ready_nodes,
+        );
+    }
+}
 
-    for (visible_point_cloud_flat_entities, mut visible_point_cloud_octree_entities) in &mut views {
-        // add flat point clouds chunk's visibility
-        for &entity in visible_point_cloud_flat_entities.entities.keys() {
-            global_visible_point_cloud_chunks.add_visible_chunk(entity, entity, 0.0.into());
-        }
+/// Resolves the chunk entity and GPU mesh of each visible node of a view (camera or light
+/// cascade). A node only gets a `mesh_asset_id` (i.e. is renderable) if its parent is renderable
+/// too.
+pub fn resolve_visible_chunks(
+    visible_point_cloud_octree_entities: &mut VisiblePointCloudOctreeEntities,
+    point_cloud_instances: &PointCloudInstances,
+    point_cloud_chunks: &Assets<PointCloudChunk>,
+    ready_nodes: &mut HashSet<NodeId>,
+) {
+    for (entity, point_cloud_entity) in &mut visible_point_cloud_octree_entities.entities {
+        let Some(point_cloud_instance) = point_cloud_instances.get(&point_cloud_entity.asset_id)
+        else {
+            continue;
+        };
+        let Some(chunk_instance) = point_cloud_instance.get(entity) else {
+            continue;
+        };
 
-        // extract chunk entities for each visible node, if available and populate resource
-        // [`GlobalVisiblePointCloudChunks`].
-        for (entity, point_cloud_entity) in &mut visible_point_cloud_octree_entities.entities {
-            let Some(point_cloud_instance) =
-                point_cloud_instances.get(&point_cloud_entity.asset_id)
-            else {
-                continue;
-            };
+        ready_nodes.clear();
 
-            ready_nodes.clear();
-
-            // parents are always listed before their children
-            for node_entity in &mut point_cloud_entity.node_entities {
-                let Some(chunk_instance) = point_cloud_instance.get(entity) else {
-                    continue;
-                };
-                if let Some(chunk_id) = node_entity.chunk_id
-                    && let Some(&chunk_entity) = chunk_instance.get(&chunk_id)
+        // parents are always listed before their children
+        for node_entity in &mut point_cloud_entity.node_entities {
+            if let Some(chunk_id) = node_entity.chunk_id
+                && let Some(&chunk_entity) = chunk_instance.get(&chunk_id)
+            {
+                node_entity.entity = Some(chunk_entity);
+                // a node is renderable only if its parent is renderable too
+                if node_entity
+                    .parent_id
+                    .is_none_or(|parent_id| ready_nodes.contains(&parent_id))
+                    && let Some(chunk) = point_cloud_chunks.get(chunk_id)
+                    && let Some(mesh_handle) = chunk.mesh_handle.as_ref()
                 {
-                    node_entity.entity = Some(chunk_entity);
-                    // a node is renderable only if its parent is renderable too
-                    if node_entity
-                        .parent_id
-                        .is_none_or(|parent_id| ready_nodes.contains(&parent_id))
-                        && let Some(chunk) = point_cloud_chunks.get(chunk_id)
-                        && let Some(mesh_handle) = chunk.mesh_handle.as_ref()
-                    {
-                        node_entity.mesh_asset_id = Some(mesh_handle.id());
-                        ready_nodes.insert(node_entity.id);
-                    }
-
-                    global_visible_point_cloud_chunks.add_visible_chunk(
-                        *entity,
-                        chunk_entity,
-                        node_entity.weight.into(),
-                    );
-                    global_visible_point_cloud_nodes.add_visible_node(
-                        point_cloud_entity.asset_id,
-                        node_entity.id,
-                        node_entity.weight.into(),
-                    );
+                    node_entity.mesh_asset_id = Some(mesh_handle.id());
+                    ready_nodes.insert(node_entity.id);
                 }
             }
         }

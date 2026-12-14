@@ -102,8 +102,9 @@ impl PointCloudLoadTasks {
     /// while both are currently visible.
     ///
     /// Reflects the previous visibility pass' queue (`PointCloudServerSystems` runs before
-    /// `PointCloudVisibilitySystems::CheckPointCloudNodesVisibility`, which clears and rebuilds
-    /// this queue), so it lags one frame behind the current camera position. This is a reasonable
+    /// `PointCloudVisibilitySystems::CheckPointCloudNodesVisibility`, where
+    /// `clear_point_cloud_load_tasks` clears it before the cameras and directional light cascades
+    /// rebuild it), so it lags one frame behind the current camera position. This is a reasonable
     /// trade-off: the one case this matters most — CPU budget staying exceeded for many
     /// consecutive frames — is exactly where the queue is left untouched across frames, because
     /// `process_chunk_loads`'s own CPU budget gate returns before draining it.
