@@ -4,7 +4,6 @@ mod components;
 mod filter;
 mod heap_guard;
 mod light;
-mod resources;
 mod stack;
 
 use bevy::{
@@ -25,7 +24,6 @@ pub use check::*;
 pub use components::*;
 pub use filter::*;
 pub use light::*;
-pub use resources::*;
 use stack::*;
 
 use crate::{PointCloud3d, PointCloudChunk3d, PointCloudServerSystems};
@@ -72,13 +70,12 @@ impl Plugin for PointCloudVisiblityPlugin {
             .register_required_components::<Camera, PointCloudVisibilitySettings>()
             .register_required_components::<DirectionalLight, CascadesVisiblePointCloudEntities>()
             .register_required_components::<DirectionalLight, PointCloudVisibilitySettings>()
-            .init_resource::<GlobalVisiblePointCloudNodes>()
-            .init_resource::<GlobalVisiblePointCloudChunks>()
             .add_systems(
                 PostUpdate,
                 (
                     (
                         update_removed_point_clouds_visibility,
+                        clear_point_cloud_load_tasks,
                         check_point_cloud_nodes_visibility,
                         update_point_clouds_visibility,
                     )
@@ -86,7 +83,11 @@ impl Plugin for PointCloudVisiblityPlugin {
                         .in_set(PointCloudVisibilitySystems::CheckPointCloudNodesVisibility),
                     set_visible_point_cloud_chunk_visibility
                         .in_set(PointCloudVisibilitySystems::UpdateViewVisibility),
-                    check_point_cloud_nodes_dir_lights_visibility
+                    (
+                        check_point_cloud_nodes_dir_lights_visibility,
+                        update_dir_lights_point_clouds_visibility,
+                    )
+                        .chain()
                         .in_set(PointCloudVisibilitySystems::CheckLightVisibility)
                         .after(check_dir_light_mesh_visibility),
                 ),

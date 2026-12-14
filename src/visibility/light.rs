@@ -23,14 +23,14 @@ use bevy::{
 use itertools::izip;
 
 use crate::{
-    compute_screen_pixel_radius, compute_visible_nodes_stack,
+    compute_screen_pixel_radius, compute_visible_nodes_stack, resolve_visible_chunks,
     visibility::{
         budget::PointCloudPointBudget, heap_guard::HeapGuard, stack::StackedPointCloudNodeEntity,
     },
-    CameraView, GlobalVisiblePointCloudChunks, GlobalVisiblePointCloudNodes, NodeId, PointCloud,
-    PointCloud3d, PointCloudChunk, PointCloudChunk3d, PointCloudInstances, PointCloudLoadTasks,
-    PointCloudTopology, PointCloudVisibilitySettings, ScreenPixelRadiusFilter,
-    SkipPointCloudVisibility, VisiblePointCloudFlatEntities, VisiblePointCloudOctreeEntities,
+    CameraView, NodeId, PointCloud, PointCloud3d, PointCloudChunk, PointCloudChunk3d,
+    PointCloudInstances, PointCloudLoadTasks, PointCloudTopology, PointCloudVisibilitySettings,
+    ScreenPixelRadiusFilter, SkipPointCloudVisibility, VisiblePointCloudFlatEntities,
+    VisiblePointCloudOctreeEntities,
 };
 
 #[derive(Component, Clone, Debug, Default, Reflect)]
@@ -75,6 +75,10 @@ impl CascadesVisiblePointCloudEntities {
     }
 }
 
+/// First part of the directional lights visibility check (mirrors
+/// [`check_point_cloud_nodes_visibility`](crate::check_point_cloud_nodes_visibility)): traverses
+/// each cascade's octrees and queues load requests. Chunk entities and meshes are resolved later by
+/// [`update_dir_lights_point_clouds_visibility`].
 pub fn check_point_cloud_nodes_dir_lights_visibility(
     entities: Query<(&PointCloud3d, &GlobalTransform, Option<&PointCloudChunk3d>)>,
     // TODO add a way to disable checking of a camera
@@ -92,17 +96,11 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
     point_clouds: Res<Assets<PointCloud>>,
     mut point_cloud_load_tasks: ResMut<PointCloudLoadTasks>,
     mut priority_stack: Local<BinaryHeap<StackedPointCloudNodeEntity>>,
-    _global_visible_point_cloud_nodes: ResMut<GlobalVisiblePointCloudNodes>,
-    mut global_visible_point_cloud_chunks: ResMut<GlobalVisiblePointCloudChunks>,
-    point_cloud_instances: Res<PointCloudInstances>,
-    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
     shadow_map_config: Res<DirectionalLightShadowMap>,
-    // nodes of the current point cloud having their mesh, reused to keep allocations
-    mut ready_nodes: Local<HashSet<NodeId>>,
 ) {
     // for each view
     for (
-        _dir_light,
+        dir_light,
         cascades,
         frusta,
         cascades_visible_entities,
@@ -133,6 +131,13 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
 
         // Reset previously computed visibility
         cascade_visible_point_cloud_entities.clear_all();
+
+        // Like `check_dir_light_mesh_visibility`: a light without shadow maps sees nothing, so it
+        // must neither render nor request any chunk.
+        if !dir_light.shadow_maps_enabled {
+            cascade_visible_point_cloud_entities.entities.clear();
+            continue;
+        }
 
         // Prepare `cascade_visible_point_cloud_entities`
         let mut views_to_remove = Vec::new();
@@ -226,11 +231,6 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
                         // loaded
                         PointCloudTopology::Flat(_) => {
                             if maybe_chunk.is_some() {
-                                global_visible_point_cloud_chunks.add_visible_chunk(
-                                    entity,
-                                    entity,
-                                    0.0.into(),
-                                );
                                 visible_point_cloud_flat_entities
                                     .entities
                                     .insert(entity, component.into());
@@ -294,58 +294,31 @@ pub fn check_point_cloud_nodes_dir_lights_visibility(
                     &mut point_cloud_load_tasks,
                     false,
                 );
+            }
+        }
+    }
+}
 
-                // info!(
-                //     "Visible point cloud entities: {:#?}",
-                //     visible_point_cloud_entities
-                //         .entities
-                //         .iter()
-                //         .fold(0, |count, (_, entities)| {
-                //             count + entities.node_entities.len()
-                //         })
-                // );
-
-                // extract chunk entities for each visible node, if available and populate resource
-                // [`GlobalVisiblePointCloudChunks`].
-                for (entity, point_cloud_entity) in
-                    &mut visible_point_cloud_octree_entities.entities
-                {
-                    let Some(point_cloud_instance) =
-                        point_cloud_instances.get(&point_cloud_entity.asset_id)
-                    else {
-                        continue;
-                    };
-
-                    ready_nodes.clear();
-
-                    // parents are always listed before their children
-                    for node_entity in &mut point_cloud_entity.node_entities {
-                        let Some(chunk_instance) = point_cloud_instance.get(entity) else {
-                            continue;
-                        };
-                        if let Some(chunk_id) = node_entity.chunk_id
-                            && let Some(&chunk_entity) = chunk_instance.get(&chunk_id)
-                        {
-                            node_entity.entity = Some(chunk_entity);
-                            // a node is renderable only if its parent is renderable too
-                            if node_entity
-                                .parent_id
-                                .is_none_or(|parent_id| ready_nodes.contains(&parent_id))
-                                && let Some(chunk) = point_cloud_chunks.get(chunk_id)
-                                && let Some(mesh_handle) = chunk.mesh_handle.as_ref()
-                            {
-                                node_entity.mesh_asset_id = Some(mesh_handle.id());
-                                ready_nodes.insert(node_entity.id);
-                            }
-
-                            global_visible_point_cloud_chunks.add_visible_chunk(
-                                *entity,
-                                chunk_entity,
-                                node_entity.weight.into(),
-                            );
-                        }
-                    }
-                }
+/// Second part of the directional lights visibility check (mirrors
+/// [`update_point_clouds_visibility`](crate::update_point_clouds_visibility)): resolves the chunk
+/// entity and GPU mesh of each node found visible by
+/// [`check_point_cloud_nodes_dir_lights_visibility`].
+pub fn update_dir_lights_point_clouds_visibility(
+    mut lights: Query<&mut CascadesVisiblePointCloudEntities>,
+    point_cloud_instances: Res<PointCloudInstances>,
+    point_cloud_chunks: Res<Assets<PointCloudChunk>>,
+    // nodes of the current point cloud having their mesh, reused to keep allocations
+    mut ready_nodes: Local<HashSet<NodeId>>,
+) {
+    for mut cascade_visible_point_cloud_entities in &mut lights {
+        for view_cascades in cascade_visible_point_cloud_entities.entities.values_mut() {
+            for (_, visible_point_cloud_octree_entities) in view_cascades {
+                resolve_visible_chunks(
+                    visible_point_cloud_octree_entities,
+                    &point_cloud_instances,
+                    &point_cloud_chunks,
+                    &mut ready_nodes,
+                );
             }
         }
     }
