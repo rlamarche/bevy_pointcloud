@@ -2,31 +2,31 @@
 
 - [Introduction](./intro.md)
   - [Core Features](./intro/core_features.md)
-  - [Architecture & Under the Hood](./intro/architecture.md)
-  - [Loader Responsibilities & Pipeline Boundaries](./intro/loader.md)
-  - [WebGL, WebGPU & Web Workers Roadmap](./intro/web.md)
   - [Acknowledgements](./intro/acknowledgements.md)
 - [Installation](./getting_started/installation.md)
 - [Your First Point Cloud](./getting_started/first_point_cloud.md)
 
 ---
 
-- [Architecture Overview](./architecture_overview.md)
+# User Guide
+
+- [Concepts](./architecture_overview.md)
+- [Loading Data](./user_guide/loading_data.md)
+  - [Writing a Custom Loader](./user_guide/custom_loader.md)
+- [Materials](./user_guide/materials.md)
+  - [Custom Materials](./user_guide/custom_materials.md)
+- [LOD, Culling & Budgets](./user_guide/lod_culling.md)
+- [Memory & Streaming](./user_guide/memory.md)
+- [Performance Tuning](./user_guide/performance.md)
+- [Examples](./user_guide/examples.md)
 
 ---
 
-- [User Guide](./user_guide.md)
-    - [Formats & Loading Data](./user_guide/loading_data.md)
-    - [Working with Materials](./user_guide/materials.md)
-    - [Frustum Culling & Level of Detail (LOD)](./user_guide/lod_culling.md)
-    - [Performance Tuning](./user_guide/performance.md)
+# Internals
 
----
-
-# Developer & Internals Guide
-
-- [Plugin Architecture](./internals/plugin_architecture.md)
+- [Server & Eviction](./internals/server.md)
 - [Visibility Systems](./internals/visibility_systems.md)
-- [Data Preparation Pipeline](./internals/data_preparation.md)
-- [Materials Preparation Pipeline](./internals/materials_preparation.md)
-- [Render Pipeline & Draw Functions](./internals/render_pipeline.md)
+- [Data Preparation](./internals/data_preparation.md)
+- [Materials Preparation](./internals/materials_preparation.md)
+- [Render Pipeline & Passes](./internals/render_pipeline.md)
+- [Web Roadmap](./intro/web.md)

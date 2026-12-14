@@ -1,159 +1,60 @@
-# GPU Preparation & Render Queue
+# Render Pipeline & Passes
 
-After material extraction and pipeline specialization, the rendering pipeline enters its final stage. Here, material GPU resources are prepared, visible point cloud chunks are inserted into Bevy's render phases, and the draw commands assemble the complete GPU state before issuing instanced draw calls.
+This chapter covers what happens in the render world once materials are prepared (see [Materials Preparation](./materials_preparation.md)): queueing chunks into render phases, the draw commands, and the passes that consume those phases.
 
+## Queueing chunks
 
-## 1. Material GPU Preparation
+`queue_material_meshes` (`src/render/material/queue.rs`) runs for every view. For each visible point cloud chunk it:
 
-Material assets prepared during extraction still need their GPU bindings to be finalized before they can be rendered. This work occurs during **`RenderSystems::PrepareBindGroups`**.
+1. looks up the specialized pipeline in `SpecializedPointCloudMaterialPipelineCache` (using the parent point cloud entity, since chunks share their cloud's material),
+2. resolves the material through `RenderPointCloudMaterialInstances`,
+3. picks a phase from the material's `AlphaMode`.
 
-### `prepare_material_bind_groups`
-* **Responsibility:** Finalizing every material bind group required by the current frame.
-* **Core Logic:** Iterates over all `MaterialBindGroupAllocator`s and allocates (or recreates) GPU bind groups for materials whose bindings have changed.
-* **Output:** Every prepared material receives a stable `MaterialBindingId` that can later be resolved into an actual GPU bind group during rendering.
-* **Optimization:** Allocators reuse existing GPU resources whenever possible, avoiding unnecessary bind group creation.
+| Alpha mode | Phase | Kind |
+|---|---|---|
+| `Opaque`, `AlphaToCoverage` | `Opaque3dChunk` | binned |
+| `Mask(_)` | `AlphaMask3dChunk` | binned |
+| `Blend`, `Premultiplied`, `Add`, `Multiply` | `Transparent3d` | sorted |
+| transmissive materials | `Transmissive3d` | sorted |
 
-### `write_material_bind_group_buffers`
-* **Responsibility:** Uploading allocator-managed GPU buffers.
-* **Core Logic:** Flushes pending buffer updates through the render queue.
-* **Why it matters:** This primarily affects **bindless materials**, where descriptor tables and backing storage must be synchronized before rendering begins.
+Binned phases batch chunks by pipeline, material bind group and mesh slab. Chunks whose pipeline, mesh or material is not ready yet are stored in `PendingPointCloudMaterialQueues` and retried on the next frame.
 
+## Draw commands
 
-## 2. Queueing Renderable Chunks
+The forward draw functions are defined in `src/render/material/draw.rs`:
 
-Once specialized pipelines and bind groups are available, every visible point cloud chunk is scheduled for rendering.
-
-### `queue_material_meshes`
-* **Scheduling:** Runs during **`RenderSystems::QueueMeshes`**.
-* **Responsibility:** Assigning every visible chunk to its appropriate render phase.
-* **Core Logic:**
-  * Retrieves the specialized pipeline cached for the point cloud.
-  * Resolves the associated material instance and prepared GPU resources.
-  * Fetches the mesh allocation used for the chunk instance.
-  * Inserts the chunk into the render phase matching the material's rendering mode.
-* **Supported Render Phases:**
-  * **Opaque**
-  * **Alpha Mask**
-  * **Transparent**
-  * **Transmissive**
-
-### Batching
-
-For opaque rendering, compatible chunks are grouped using Bevy's native batching keys.
-
-The batch key combines:
-* the specialized pipeline,
-* the material bind group,
-* the mesh allocator slabs,
-* optional lightmap information.
-
-This minimizes render state changes while preserving correct material bindings.
-
-
-## 3. Draw Commands
-
-Queued render items reference one of the plugin's draw commands.
-
-The default forward rendering path is:
-
-```d2
-vars: {
-    d2-config: {
-        pad: 50
-    }
-}
-
-SetItemPipeline
-
-SetMeshViewBindGroup
-
-SetMeshViewBindingArrayBindGroup
-
-SetPointCloudUniformGroup
-
-SetMaterialBindGroup
-
-DrawPointCloudInstanced
-
-SetItemPipeline -> SetMeshViewBindGroup
-SetMeshViewBindGroup -> SetMeshViewBindingArrayBindGroup
-SetMeshViewBindingArrayBindGroup -> SetPointCloudUniformGroup
-SetPointCloudUniformGroup -> SetMaterialBindGroup
-SetMaterialBindGroup -> DrawPointCloudInstanced
+```mermaid
+flowchart LR
+    A[MySetItemPipeline] --> B["SetMeshViewBindGroup<0>"]
+    B --> C["SetMeshViewBindingArrayBindGroup<1>"]
+    C --> D["SetPointCloudBindGroup<2>"]
+    D --> E["SetMaterialBindGroup<3>"]
+    E --> F{Draw}
+    F -->|binned phases| G[DrawPointCloudBatched]
+    F -->|sorted phases| H[DrawPointCloudInstanced]
 ```
 
-Each command contributes one part of the GPU state before the final instanced draw call.
+- `SetPointCloudBindGroup` binds the per-view point cloud bind group (`ViewPointCloudBindGroups`).
+- `SetMaterialBindGroup` binds the material bind group allocated for the cloud's material.
+- `DrawPointCloudInstanced` draws one chunk: the shape mesh (quad/splat) is vertex slot 0, the chunk's point data is the instance buffer.
+- `DrawPointCloudBatched` does the same through indirect parameters (`multi_draw_indirect` / `multi_draw_indexed_indirect`), so a whole batch is one call.
 
+## Passes
 
-### `SetPointCloudUniformGroup`
+Chunks are rendered by their own systems, scheduled next to Bevy's `Core3d` passes (`src/render/mod.rs`):
 
-* **Responsibility:** Binding the transform uniform associated with the point cloud instance.
-* **Core Logic:** The command retrieves the current `RenderPointCloudChunkInstance`, follows its `root_entity`, and resolves the corresponding entry inside `PreparedPointCloudUniforms`.
-* **Architectural Benefit:** Every octree chunk belonging to the same point cloud shares a single uniform bind group, keeping descriptor bindings constant across all chunk draw calls.
-
-
-### `SetMaterialBindGroup`
-
-* **Responsibility:** Binding material-specific GPU resources.
-* **Core Logic:** Resolves the material assigned to the current point cloud entity through `RenderPointCloudMaterialInstances`, retrieves its allocated bind group, and binds it into the render pass.
-* **Architectural Benefit:** Rendering remains fully type-erased while allowing arbitrary material implementations to provide their own shaders and GPU resources.
-
-
-### `DrawPointCloudInstanced`
-
-* **Responsibility:** Issuing the actual GPU draw call.
-* **Core Logic:**
-  * Retrieves the **shape mesh** defined by the material.
-  * Retrieves the **point cloud chunk mesh** containing the per-point instance data.
-  * Binds both vertex buffers:
-    * **Slot 0:** Shape geometry (quad, sphere, cylinder, ...)
-    * **Slot 1:** Point cloud instance data.
-  * If the shape mesh is indexed, binds its index buffer before issuing an indexed instanced draw.
-  * Otherwise, performs a non-indexed instanced draw.
-
-This dual-buffer rendering model allows millions of points to share a lightweight primitive while every point contributes its own position and attributes through hardware instancing.
-
-
-## 4. Pending Queues
-
-Pipeline specialization and asset preparation are asynchronous. A visible point cloud may therefore become renderable before all of its GPU resources are available.
-
-To handle this situation, the renderer maintains a **`PendingMeshMaterialQueues`** resource.
-
-Whenever specialization or queueing cannot complete because a required resource is missing, the corresponding point cloud is stored inside the pending queue for its view.
-
-Typical causes include:
-* material asset still loading,
-* render mesh not yet prepared,
-* shape mesh unavailable,
-* specialized pipeline still compiling.
-
-Pending entries are retried automatically every frame until all required GPU resources become available.
-
-
-## Render Pipeline Overview
-
-```d2
-vars: {
-    d2-config: {
-        pad: 50
-    }
-}
-
-PreparedMaterial: "PreparedMaterial"
-BindGroups: "Material Bind Groups"
-PipelineCache: "Specialized Pipeline Cache"
-
-Queue: "queue_material_meshes"
-
-Draw: "Draw Commands"
-
-GPU: "GPU Draw Call"
-
-PreparedMaterial -> BindGroups: "prepare_material_bind_groups"
-BindGroups -> Queue
-PipelineCache -> Queue
-
-Queue -> Draw
-Draw -> GPU
+```mermaid
+flowchart LR
+    SH[Shadow chunk passes<br/>early / late] --> PP[Chunk prepass<br/>early / late]
+    PP --> DP[Chunk deferred prepass<br/>early / late]
+    DP --> MO[Main opaque chunk pass]
+    MO --> MT[Bevy transparent pass]
 ```
+
+- **Forward** (`src/render/material`): `main_opaque_pass_3d_chunk` runs after Bevy's opaque pass and before the transparent one.
+- **Prepass** (`src/render/prepass`): depth/normal/motion prepass for `Opaque3dChunkPrepass` and `AlphaMask3dChunkPrepass`, early and late, chained after Bevy's own prepasses. It uses `DrawPrepass` or `DrawDepthOnlyPrepass`.
+- **Deferred** (`src/render/deferred`): `Opaque3dChunkDeferred` and `AlphaMask3dChunkDeferred` phases, with their own early/late chunk passes.
+- **Shadows** (`src/render/light`): `ShadowChunk` phase, rendered per view and for shared (directional) shadow maps, early and late.
+- **Multipass** (`src/render/multipass`): user-defined material passes (`PassKind::Geometry` or `PassKind::Fullscreen`), registered per material and pass index. Geometry passes use `DrawMultipass`; fullscreen passes are post-processing nodes and need no render phase.
+
+Each pass keeps its own specialized pipeline cache and pending queue (for example `PendingPrepassMeshMaterialQueues`, `PendingShadowQueues`, `PendingMultipassMeshMaterialQueues`), mirroring the forward path above.

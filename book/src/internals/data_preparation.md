@@ -1,62 +1,63 @@
 # Data Preparation Pipeline
 
-This section details how `bevy_point_cloud` transfers data from the main world to the sub-render world, and how that data is massaged into GPU-ready structures before rendering.
+How point cloud data gets from the main world into the render world, and what is built from it before drawing.
 
+## 1. Extraction
 
-## 1. Extraction Phase
+These systems run in `ExtractSchedule`.
 
-Extraction is the bridge between your main ECS world and Bevy's isolated `RenderApp`. Systems in this phase run inside the **`ExtractSchedule`** and are strictly optimized to clone or compute only the minimal data required for the GPU.
+- **`extract_pointcloud_instances`** fills `RenderPointCloudInstances` with one `RenderPointCloudInstance` per visible `PointCloud3d` (transforms, `Aabb`, splat settings, topology kind, ...).
+- **`extract_pointcloud_chunk_instances`** fills `RenderPointCloudChunkInstances` with a `RenderPointCloudChunkInstance` per `PointCloudChunk3d`. It only looks at chunks whose component or asset changed.
+- **`extract_lights_visible_point_cloud_chunks`** does the same job for directional lights, reading `CascadesVisiblePointCloudEntities` so shadow cascades know which chunks to draw. It runs before Bevy's `extract_lights`.
+- **`update_render_octree_index`** keeps `RenderOctreeInstancesIndex` up to date, running after `extract_cameras`. Each visible `PointCloud3d` gets a stable, auto-incremented index; the index is released (and the prepared uniform dropped) when the component is removed.
 
-### `extract_visible_point_cloud_chunks`
-* **Scheduling:** Runs immediately after Bevy's native `extract_cameras` system.
-* **Responsibility:** Mirroring visibility and structural states into the render world.
-* **Core Logic:** This system extracts the visible point cloud chunk entities while preserving their logical layout. Crucially, it evaluates the visible topology per camera view to compute view-specific `first_child_index` and `children_mask` properties.
-* **Why it matters:** This layout tracking is the data foundation used later in the pipeline to construct the specialized visibility texture mapping required for adaptive point sizing.
+## 2. Preparation
 
-### `extract_pointcloud_chunk_instances`
-* **Responsibility:** Flattening spatial and structural data into an optimized render cache.
-* **Core Logic:** Iterates over every visible `PointCloudChunk3d` and populates the **`RenderPointCloudChunkInstances`** resource with lightweight `RenderPointCloudChunkInstance` metadata. 
-* **Optimizations & Extracted Attributes:**
-  * **`GlobalTransform`:** Extracted to build the instance-level uniform matrix.
-  * **`Aabb`:** Extracted and cached. While frustum culling is already processed, storing the Axis-Aligned Bounding Box in the render world makes spatial boundaries immediately available for adaptive point sizing based on the LOD, advanced visual or debugging features directly inside the shaders.
+These systems run in the `Render` schedule.
 
+### Visible entities
 
-## 2. Preparation Phase
+`prepare_point_cloud_visible_entities` and `prepare_shadow_map_point_cloud_visible_entities` reset the per-view `RenderVisiblePointCloudEntities` / `RenderShadowMapVisiblePointCloudEntities` for the new frame. `update_point_cloud_visible_entities` and `update_shadow_map_point_cloud_visible_entities` then apply the entities added to or removed from Bevy's `RenderVisibleEntities` (for `PointCloudChunk3d`), using the chunk instances extracted above.
 
-Once data is safely inside the render world, the preparation phase packages raw components into GPU bind groups and uniform buffers. This phase runs inside Bevy's Render App schedules.
+### Visible nodes texture
 
-### `prepare_point_cloud_uniforms`
-* **Responsibility:** Generating and packing global uniform data for point cloud instances.
-* **Core Logic:** This system reads the extracted `GlobalTransform` matrices and compiles them into a **`PreparedPointCloudUniforms`** resource containing individual `PointCloudUniform` allocations.
-* **Architectural Trade-off (Binding Efficiency):**
+`prepare_camera_visible_nodes_texture` (cameras) and `prepare_cascades_visible_nodes_texture` (directional light cascades) build a `VisibleNodesTexture` for each view. Shaders use it to navigate the octree of the visible nodes.
 
-  **Shared Instance Uniforms:** Currently, all chunks belonging to the same point cloud instance share a single, global `PointCloudUniform`.
-  > While assigning a dedicated uniform per individual octree node/chunk would allow for individual spatial adjustments, it would introduce catastrophic descriptor set re-bindings during draw calls. Sharing the transform uniform globally across the entire hierarchy dramatically reduces binding overhead and ensures optimal high-throughput rendering.
+- **Layout:** an `Rgba8Uint` texture, `MAX_NODES` (2048) texels wide. There is one row per octree, the row being the index from `RenderOctreeInstancesIndex`, so the height is `max_index + 1`.
+- **Texel:** a `VisibleOctreeNodeUniform` made of `children_mask` (u8), `offset` (u8, the node's point size offset, quantized) and `first_child_index` (u16, `u16::MAX` when the node has no visible child). A texel's column is the node's position in the view's sorted visible node list, which is why parents must come before their children.
+- **Limits:** nodes past `MAX_NODES` in a given octree are ignored with a warning. The visibility pass enforces the same cap through `PointCloudPointBudget`.
+- **Allocation:** the texture is recreated when the number of rows changes. With no visible octree, a shared `FallbackVisibleNodesTexture` is used instead. `mark_visible_nodes_texture_not_changed` clears the `has_changed` flag at the end of the frame so bind groups are only rebuilt when needed.
 
+### Uniforms
 
-## Render-World Data Flow Overview
+`prepare_point_cloud_uniforms` builds a `PreparedPointCloudUniforms` entry per `PointCloud3d`, holding a `MeshUniform` and a `PointCloudUniform`. The latter carries the AABBs, spacing, transform, material binding slot, splat settings, and the octree index (`u32::MAX` for flat point clouds).
 
-The diagram below summarizes how data progresses from main components to GPU-ready uniforms:
+All chunks of a point cloud share this single uniform. A dedicated uniform per chunk would force a lot of rebinding during draw calls.
 
-```d2
-vars: {
-    d2-config: {
-        pad: 50
-    }
-}
+## Data flow
 
-direction: right
-
-MainWorld: "Main World (ECS)" {
-  Chunk: "PointCloudChunk3d"
-  Root: "PointCloud3d"
-}
-
-RenderWorld: "Render World (RenderApp)" {
-  Instances: "RenderPointCloudChunkInstances"
-  Uniforms: "PreparedPointCloudUniforms"
-}
-
-MainWorld.Chunk -> RenderWorld.Instances: "extract_pointcloud_chunk_instances"
-MainWorld.Root -> RenderWorld.Uniforms: "prepare_point_cloud_uniforms (via Transform)"
+```mermaid
+flowchart LR
+    subgraph Main["Main World"]
+        Root[PointCloud3d]
+        Chunk[PointCloudChunk3d]
+        Vis[VisibleEntities]
+    end
+    subgraph Render["Render World"]
+        Index[RenderOctreeInstancesIndex]
+        Inst[RenderPointCloudInstances]
+        Instances[RenderPointCloudChunkInstances]
+        Uniforms[PreparedPointCloudUniforms]
+        Visible[RenderVisiblePointCloudEntities]
+        Tex[VisibleNodesTexture]
+    end
+    Root -->|extract_pointcloud_instances| Inst
+    Root -->|update_render_octree_index| Index
+    Chunk -->|extract_pointcloud_chunk_instances| Instances
+    Vis -->|update_point_cloud_visible_entities| Visible
+    Instances --> Visible
+    Inst -->|prepare_point_cloud_uniforms| Uniforms
+    Index --> Uniforms
+    Visible -->|prepare_camera_visible_nodes_texture| Tex
+    Index --> Tex
 ```

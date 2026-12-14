@@ -51,25 +51,11 @@ fn load_point_cloud(
 }
 ```
 
-## Technical Deep Dive
+## What this does
 
-While the framework handles the heavy lifting automatically, here is a quick look at how these core components interact to display your point cloud:
+- **`PointCloudPlugin`** registers the render pipelines, shaders and the `PointCloudServer`.
+- **`PointCloudServer::load::<L>(source)`** returns a `Handle<PointCloud>`. Here `PointCloudMeshLoader` turns a Bevy `Mesh` into a point cloud, so the example needs no external file. Real datasets use the Potree, COPC or LAS loaders instead (see [Loading data](../user_guide/loading_data.md)).
+- **`PointCloud3d`** holds the `Handle<PointCloud>`: *what* to render.
+- **`PointCloudMaterial3d`** holds a material handle: *how* to render it. `SimplePointCloudMaterial` is the built-in default.
 
-### 1. The `PointCloudPlugin`
-Adding this plugin to your Bevy `App` initializes all the core rendering infrastructure. It registers the specialized render pipelines, uniform buffers, and custom shaders required to efficiently display and scale point primitives in 3D space.
-
-### 2. Loading Data via `PointCloudServer`
-The `PointCloudServer` is your gateway for importing point cloud resources. 
-* In this example, we use `PointCloudMeshLoader` to instantly transform a procedural Bevy `Mesh` (an Icosphere) into streamable point data.
-* In a production environment, you will use this same server to asynchronously stream large-scale Potree octrees or `LAS`/`LAZ`/`COPC` files from your local assets or over the web.
-
-### 3. ECS Components (`PointCloud3d` & `PointCloudMaterial3d`)
-Following Bevy idioms, rendering a point cloud requires spawning an entity with two primary components:
-* **`PointCloud3d`**: Holds the asset `Handle` to your geometric point cloud data, telling the engine *what* data to render.
-* **`PointCloudMaterial3d`**: Links a custom material asset to your entity, telling the engine *how* the points should look.
-
-### 4. Customizing Visuals with `SimplePointCloudMaterial`
-The `SimplePointCloudMaterial` is a built-in asset used to control the shading and appearance of your points. By modifying this material in the Bevy `Assets` storage, you can easily customize properties such as:
-* **Point Size & Scaling:** Toggle between fixed screen pixels or realistic world-space distance attenuation.
-* **Point Shape:** Choose between square points or smooth circular points (via alpha discarding).
-* **Color Modes:** Render points using their native RGB data, intensity values, or custom color ramps.
+Chunk entities are spawned and despawned by the plugin; you only spawn the root entity.
