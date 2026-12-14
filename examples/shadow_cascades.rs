@@ -20,7 +20,9 @@
 //! all cascade-visible (shadow-only) nodes to become renderable while the camera sees none of the
 //! monument, then disables shadow maps and checks that the light pass no longer sees anything.
 
-#![expect(missing_docs, reason = "Example.")]
+#![recursion_limit = "256"]
+
+mod common;
 
 use std::{f32::consts::PI, time::Duration};
 
@@ -28,9 +30,12 @@ use bevy::{
     app::ScheduleRunnerPlugin,
     camera::{primitives::Aabb, RenderTarget},
     color::palettes::css::ORANGE,
+    feathers::controls::FeathersSlider,
     platform::collections::HashSet,
     prelude::*,
     render::render_resource::TextureFormat,
+    ui::Checked,
+    ui_widgets::{slider_self_update, SliderPrecision, SliderStep, SliderValue},
     window::ExitCondition,
     winit::WinitPlugin,
 };
@@ -41,6 +46,8 @@ use bevy_pointcloud::{
     CascadesVisiblePointCloudEntities, NodeId, SkipPointCloudVisibility,
     VisiblePointCloudOctreeEntities,
 };
+
+use crate::common::prelude::*;
 
 /// Sun direction, in degrees.
 #[derive(Resource)]
@@ -96,9 +103,13 @@ fn main() -> AppExit {
         .insert_resource(Headless)
         .add_systems(Update, headless_check);
     } else {
-        app.add_plugins(DefaultPlugins)
-            .add_plugins(PanOrbitCameraPlugin)
-            .add_systems(Update, (handle_input, update_hud, draw_shadow_only_nodes));
+        app.add_plugins((DefaultPlugins, PanOrbitCameraPlugin, ExamplePlugin))
+            .add_systems(Startup, setup_ui)
+            .add_systems(
+                Update,
+                (handle_input, update_hud, draw_shadow_only_nodes, sync_controls),
+            )
+            .add_observer(on_camera_preset);
     }
 
     app.add_plugins(PointCloudPlugin::default())
@@ -224,7 +235,6 @@ fn handle_input(
     time: Res<Time>,
     mut sun: ResMut<Sun>,
     mut show_gizmos: ResMut<ShowGizmos>,
-    mut cameras: Query<&mut PanOrbitCamera>,
     mut lights: Query<
         (
             Entity,
@@ -236,22 +246,10 @@ fn handle_input(
     >,
     mut commands: Commands,
 ) {
-    let preset = if keyboard.just_pressed(KeyCode::Digit1) {
-        Some(PRESET_SHADOW_ONLY)
+    if keyboard.just_pressed(KeyCode::Digit1) {
+        commands.trigger(CameraPreset(PRESET_SHADOW_ONLY));
     } else if keyboard.just_pressed(KeyCode::Digit2) {
-        Some(PRESET_OVERVIEW)
-    } else {
-        None
-    };
-    if let Some((position, focus)) = preset {
-        for mut camera in &mut cameras {
-            let offset = position - focus;
-            let radius = offset.length();
-            camera.target_focus = focus;
-            camera.target_radius = radius;
-            camera.target_yaw = offset.x.atan2(offset.z);
-            camera.target_pitch = (offset.y / radius).asin();
-        }
+        commands.trigger(CameraPreset(PRESET_OVERVIEW));
     }
 
     // Sun direction (degrees per second).
@@ -290,6 +288,166 @@ fn handle_input(
         }
         if keyboard.any_just_pressed([KeyCode::Minus, KeyCode::NumpadSubtract]) {
             settings.point_budget = Some((budget / 2).max(10_000));
+        }
+    }
+}
+
+/// Moves the orbit camera to a (position, focus) preset.
+#[derive(Event, Clone, Copy)]
+struct CameraPreset((Vec3, Vec3));
+
+fn on_camera_preset(preset: On<CameraPreset>, mut cameras: Query<&mut PanOrbitCamera>) {
+    let (position, focus) = preset.0;
+    for mut camera in &mut cameras {
+        let offset = position - focus;
+        let radius = offset.length();
+        camera.target_focus = focus;
+        camera.target_radius = radius;
+        camera.target_yaw = offset.x.atan2(offset.z);
+        camera.target_pitch = (offset.y / radius).asin();
+    }
+}
+
+/// Controls kept in sync with the keyboard shortcuts.
+#[derive(Component, Default, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    #[default]
+    Azimuth,
+    Elevation,
+    LightBudget,
+    ShadowMaps,
+    Freeze,
+    Gizmos,
+}
+
+fn setup_ui(mut commands: Commands, sun: Res<Sun>) {
+    let (azimuth, elevation) = (sun.azimuth, sun.elevation);
+    commands.spawn_scene(panel(
+        "Shadow cascades",
+        bsn_list! {
+            @section("Camera", true, bsn_list! {
+                @row(bsn_list! {
+                    @button("Shadow only (1)", |_: On<Activate>, mut commands: Commands| {
+                        commands.trigger(CameraPreset(PRESET_SHADOW_ONLY));
+                    })
+                    --
+                    @button("Overview (2)", |_: On<Activate>, mut commands: Commands| {
+                        commands.trigger(CameraPreset(PRESET_OVERVIEW));
+                    })
+                })
+            })
+            --
+            @section("Sun (arrows)", true, bsn_list! {
+                @label_row("Azimuth", bsn_list! {
+                    @FeathersSlider { @min: -180.0, @max: 180.0 }
+                    Control::Azimuth
+                    SliderValue({azimuth})
+                    SliderStep(1.0)
+                    SliderPrecision(0)
+                    on(slider_self_update)
+                    on(|change: On<ValueChange<f32>>, mut sun: ResMut<Sun>| sun.azimuth = change.value)
+                })
+                --
+                @label_row("Elevation", bsn_list! {
+                    @FeathersSlider { @min: 5.0, @max: 89.0 }
+                    Control::Elevation
+                    SliderValue({elevation})
+                    SliderStep(1.0)
+                    SliderPrecision(0)
+                    on(slider_self_update)
+                    on(|change: On<ValueChange<f32>>, mut sun: ResMut<Sun>| sun.elevation = change.value)
+                })
+            })
+            --
+            @section("Light pass", true, bsn_list! {
+                @checkbox("Shadow maps (S)", true,
+                    |change: On<ValueChange<bool>>, mut lights: Query<&mut DirectionalLight>| {
+                        for mut light in &mut lights {
+                            light.shadow_maps_enabled = change.value;
+                        }
+                    }
+                )
+                Control::ShadowMaps
+                --
+                @checkbox("Freeze light visibility (F)", false,
+                    |change: On<ValueChange<bool>>, lights: Query<Entity, With<DirectionalLight>>, mut commands: Commands| {
+                        for light in &lights {
+                            if change.value {
+                                commands.entity(light).insert(SkipPointCloudVisibility);
+                            } else {
+                                commands.entity(light).remove::<SkipPointCloudVisibility>();
+                            }
+                        }
+                    }
+                )
+                Control::Freeze
+                --
+                @checkbox("Shadow-only node bounds (G)", false,
+                    |change: On<ValueChange<bool>>, mut show: ResMut<ShowGizmos>| show.0 = change.value
+                )
+                Control::Gizmos
+                --
+                @label_row("Light budget (M) (+/-)", bsn_list! {
+                    @FeathersSlider { @min: 0.01, @max: 16.0 }
+                    Control::LightBudget
+                    SliderValue(1.0)
+                    SliderStep(0.01)
+                    SliderPrecision(2)
+                    on(slider_self_update)
+                    on(|change: On<ValueChange<f32>>, mut lights: Query<&mut PointCloudVisibilitySettings, With<DirectionalLight>>| {
+                        if change.is_final {
+                            for mut settings in &mut lights {
+                                settings.point_budget = Some((change.value * 1e6) as usize);
+                            }
+                        }
+                    })
+                })
+            })
+            --
+            @hint("H: hide panel · B: all visible node bounds")
+        },
+    ));
+}
+
+/// Reflects keyboard-driven changes in the panel controls.
+fn sync_controls(
+    sun: Res<Sun>,
+    show_gizmos: Res<ShowGizmos>,
+    lights: Query<
+        (&DirectionalLight, Ref<PointCloudVisibilitySettings>, Has<SkipPointCloudVisibility>),
+        Without<Camera>,
+    >,
+    controls: Query<(Entity, &Control, Option<&SliderValue>, Has<Checked>)>,
+    mut commands: Commands,
+) {
+    let Some((light, settings, frozen)) = lights.iter().next() else {
+        return;
+    };
+    for (entity, control, slider, checked) in &controls {
+        // Sliders are only synced when their source changes, so that dragging them (budget
+        // applied on release) is not undone every frame.
+        let value = match control {
+            Control::Azimuth | Control::Elevation if !sun.is_changed() => continue,
+            Control::LightBudget if !settings.is_changed() => continue,
+            Control::Azimuth => sun.azimuth,
+            Control::Elevation => sun.elevation,
+            Control::LightBudget => settings.point_budget.unwrap_or_default() as f32 / 1e6,
+            Control::ShadowMaps | Control::Freeze | Control::Gizmos => {
+                let expected = match control {
+                    Control::ShadowMaps => light.shadow_maps_enabled,
+                    Control::Freeze => frozen,
+                    _ => show_gizmos.0,
+                };
+                if expected && !checked {
+                    commands.entity(entity).insert(Checked);
+                } else if !expected && checked {
+                    commands.entity(entity).remove::<Checked>();
+                }
+                continue;
+            }
+        };
+        if slider.is_some_and(|slider| (slider.0 - value).abs() > 1e-3) {
+            commands.entity(entity).insert(SliderValue(value));
         }
     }
 }

@@ -1,51 +1,81 @@
-#![expect(missing_docs, reason = "Not all docs are written yet.")]
-use std::{f32::consts::PI, ops::Mul};
+//! Streaming a COPC (Cloud Optimized Point Cloud) file through the point cloud server, with
+//! level of detail and memory budgets.
+//!
+//! Run with: `cargo run --example copc --features copc -- [file.copc.laz]`
+//! (defaults to `assets/pointclouds/lion_takanawa.copc.laz`)
+//!
+//! Controls: orbit (left), pan (right), zoom (wheel), `B`: node bounds, `H`: hide the panel.
 
-use bevy::{
-    camera::primitives::Aabb,
-    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
-    color::palettes::css::RED,
-    feathers::FeathersPlugins,
-    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
-    light::SunDisk,
-    math::Affine2,
-    prelude::*,
-    transform::systems::propagate_parent_transforms,
-};
-use bevy_pointcloud::{prelude::*, ColorStop, CopcLoader, VisiblePointCloudOctreeEntities};
+#![recursion_limit = "256"]
+
+mod common;
+
+use bevy::{camera::primitives::Aabb, prelude::*};
+use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
+use bevy_pointcloud::{prelude::*, ColorStop, CopcLoader};
+
+use crate::common::{prelude::*, stats::stats_section};
+
+const DEFAULT_PATH: &str = "assets/pointclouds/lion_takanawa.copc.laz";
+
+/// How points are colored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coloring {
+    /// Colors stored in the file.
+    File,
+    /// Elevation gradient fitted to the cloud bounds.
+    Elevation,
+}
+
+#[derive(Resource)]
+struct CloudMaterial {
+    handle: Handle<SimplePointCloudMaterial>,
+    /// World-space vertical extent of the cloud, once known.
+    elevation: Option<(f32, f32)>,
+    coloring: Coloring,
+}
 
 fn main() {
+    let path = std::env::args().nth(1).unwrap_or_else(|| DEFAULT_PATH.to_owned());
+
     App::new()
-        .add_plugins(DefaultPlugins)
-        .add_plugins(FeathersPlugins)
-        .add_plugins(FreeCameraPlugin)
-        // Initializes the core rendering architecture for point clouds
-        .add_plugins(PointCloudPlugin::default())
-        // .add_plugins(MyUiPlugin)
-        // .insert_resource(UiTheme(create_dark_theme()))
+        .add_plugins((
+            DefaultPlugins,
+            PanOrbitCameraPlugin,
+            PointCloudPlugin::default(),
+            ExamplePlugin,
+        ))
+        .add_choice::<Coloring>()
         .add_systems(
             Startup,
             (
-                setup,
-                load_point_cloud,
-                // setup_sun
+                move |commands: Commands,
+                      materials: ResMut<Assets<SimplePointCloudMaterial>>,
+                      server: Res<PointCloudServer>| setup(&path, commands, materials, server),
+                setup_ui,
             ),
         )
-        .add_systems(PostUpdate, setup_point_cloud)
-        // .add_systems(PreUpdate, draw_gizmos.after(propagate_parent_transforms))
+        .add_systems(PostUpdate, store_elevation)
+        .add_systems(Update, apply_coloring.run_if(resource_changed::<CloudMaterial>))
+        .add_observer(|choice: On<Choice<Coloring>>, mut material: ResMut<CloudMaterial>| {
+            material.coloring = choice.0;
+        })
         .run();
 }
 
-fn setup(mut commands: Commands) {
-    // Basic 3D camera setup looking towards the origin
+fn setup(
+    path: &str,
+    mut commands: Commands,
+    mut materials: ResMut<Assets<SimplePointCloudMaterial>>,
+    point_cloud_server: Res<PointCloudServer>,
+) -> Result {
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(1.0, 0.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
-        FreeCamera::default(),
+        PanOrbitCamera::default(),
         PointCloudVisibilitySettings {
             min_radius: Some(30.0),
             point_budget: Some(10_000_000),
-            // max_depth: Some(3),
             ..default()
         },
         PointCloudViewSettings {
@@ -54,209 +84,141 @@ fn setup(mut commands: Commands) {
             ..default()
         },
     ));
-}
 
-fn setup_sun(mut commands: Commands) {
-    commands.spawn((
-        DirectionalLight {
-            color: Color::WHITE,
-            illuminance: light_consts::lux::AMBIENT_DAYLIGHT, // ~10,000 lux
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        SunDisk::EARTH,
-        Transform::from_rotation(Quat::from_rotation_x(-PI / 4.0)),
-        PointCloudVisibilitySettings {
-            min_radius: Some(30.0),
-            point_budget: Some(1_000_000),
-            ..default()
-        },
-        PointCloudViewSettings {
-            clipping_planes: vec![
-                Vec4::new(-1.0, 0.0, 0.0, 0.0),
-                Vec4::new(1.0, 0.0, 0.0, 4.0),
-            ],
-            ..default()
-        },
-    ));
-}
-
-fn load_point_cloud(
-    mut materials: ResMut<Assets<SimplePointCloudMaterial>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    asset_server: Res<AssetServer>,
-    point_cloud_server: Res<PointCloudServer>,
-    mut commands: Commands,
-) -> Result<()> {
-    let point_cloud_handle = point_cloud_server.load_with_settings::<CopcLoader<_>>(FileSource::open(
-        // "assets/pointclouds/lion_takanawa.copc.laz",
-        // "/home/romain/Documents/PointClouds/LidarHD/LHD_FXX_0893_6238_PTS_LAMB93_IGN69.copc.laz",
-        "/home/romain/Documents/PointClouds/LidarHD/LHD_FXX_0893_6238_PTS_LAMB93_IGN69_normals.copc.laz",
-    )?, |settings| { settings.load_normals =true; });
-
-    // let texture_handle = asset_server
-    //     .load_builder()
-    //     .with_settings(|settings: &mut ImageLoaderSettings| {
-    //         settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-    //             address_mode_u: ImageAddressMode::Repeat,
-    //             address_mode_v: ImageAddressMode::Repeat,
-    //             ..default()
-    //         });
-    //     })
-    //     .load("branding/bevy_icon.png");
-
-    let material_handle = materials.add(SimplePointCloudMaterial {
-        // min_point_size: Some(2.0),
-        // max_point_size: Some(50.0),
+    let point_cloud = point_cloud_server
+        .load_with_settings::<CopcLoader<_>>(FileSource::open(path)?, |settings| {
+            settings.load_normals = true;
+        });
+    let handle = materials.add(SimplePointCloudMaterial {
         weighted_splats: true,
-        base_color: Color::srgb(0.0, 0.2, 0.4), // Deep Blue
-        // base_color_texture: Some(texture_handle.clone()),
-        color_stops: vec![
-            ColorStop {
-                color: Color::srgb(0.0, 0.5, 0.7),
-                point: 0.15,
-            }, // Teal / Shallow water
-            ColorStop {
-                color: Color::srgb(0.2, 0.6, 0.3),
-                point: 0.30,
-            }, // Lush Green / Lowlands
-            ColorStop {
-                color: Color::srgb(0.4, 0.7, 0.3),
-                point: 0.45,
-            }, // Yellow-Green / Hills
-            ColorStop {
-                color: Color::srgb(0.8, 0.8, 0.4),
-                point: 0.60,
-            }, // Sand / Plateau
-            ColorStop {
-                color: Color::srgb(0.6, 0.5, 0.3),
-                point: 0.72,
-            }, // Light Brown / Mountain base
-            ColorStop {
-                color: Color::srgb(0.4, 0.3, 0.2),
-                point: 0.82,
-            }, // Dark Brown / High rock
-            ColorStop {
-                color: Color::srgb(0.5, 0.5, 0.5),
-                point: 0.90,
-            }, // Grey / Sub-alpine
-            ColorStop {
-                color: Color::srgb(0.8, 0.8, 0.8),
-                point: 0.95,
-            }, // Light Grey / Ice limits
-        ],
-        end_color: Color::srgb(1.0, 1.0, 1.0).into(), // Snow White
-        gradient_direction: Some(Vec3::new(0.0, 1.0, 0.0)),
-        gradient_start: Some(0.0),
-        gradient_end: Some(500.0),
         ..default()
     });
 
     commands.spawn((
-        Transform::from_rotation(Quat::from_axis_angle(Vec3::X, -std::f32::consts::FRAC_PI_2)),
-        children![(
-            PointCloud3d(point_cloud_handle),
-            PointCloudMaterial3d(material_handle),
-            SplatSettings {
-                // splat: Some(meshes.add(Cuboid::new(1.0, 1.0, 1.0))),
-                radius: Some(0.5),
-                point_size_mode: PointSizeMode::LocalSpace,
-                point_size: 1.0,
-                uv_mapping: UVMapping::Planar,
-                uv_u: Vec3::new(1.0, 0.0, 0.0),
-                uv_v: Vec3::new(0.0, 1.0, 0.0),
-                uv_transform: Affine2::from_scale_angle_translation(
-                    Vec2 { x: 10.0, y: 10.0 },
-                    PI / 2.0,
-                    Vec2::ZERO,
-                ),
-                orientation: SplatOrientation::FaceNormal,
-                // uv_transform: Some(UVTransform {
-                //     // offset: Vec2 { x: -0.5, y: -0.5 },
-                //     scale: Vec2 { x: 10.0, y: 10.0 },
-                //     rotation: PI / 2.0,
-                //     ..default()
-                // }),
-                ..default()
-            }
-        )],
+        Name::new(path.to_owned()),
+        PointCloud3d(point_cloud),
+        PointCloudMaterial3d(handle.clone()),
+        SplatSettings {
+            radius: Some(0.5),
+            point_size_mode: PointSizeMode::LocalSpace,
+            point_size: 1.0,
+            ..default()
+        },
+        // LAS/COPC data is Z-up.
+        Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+        FrameOnLoad {
+            recenter: Recenter::KeepAltitude,
+        },
     ));
+
+    commands.insert_resource(CloudMaterial {
+        handle,
+        elevation: None,
+        coloring: Coloring::File,
+    });
 
     Ok(())
 }
 
-fn setup_point_cloud(
-    loaded_point_clouds: Query<
-        (
-            Entity,
-            &Aabb,
-            &PointCloudMaterial3d<SimplePointCloudMaterial>,
-        ),
-        (With<PointCloud3d>, Added<Aabb>),
-    >,
-    mut _materials: ResMut<Assets<SimplePointCloudMaterial>>,
-    mut commands: Commands,
-) {
-    for (entity, aabb, _material) in loaded_point_clouds {
-        let center = aabb.center;
-        commands
-            .entity(entity)
-            .insert(Transform::from_translation(Vec3 {
-                x: -center.x,
-                y: -center.y,
-                z: 0.0, // to keep the altitude
-            }));
+fn setup_ui(mut commands: Commands) {
+    commands.spawn_scene(panel(
+        "COPC",
+        bsn_list! {
+            @section("Rendering", true, bsn_list! {
+                @choice(
+                    "Colors",
+                    vec![("File", Coloring::File), ("Elevation", Coloring::Elevation)],
+                    Coloring::File,
+                )
+                --
+                @slider("Point size", 0.1, 4.0, 1.0, 0.1, 1,
+                    |change: On<ValueChange<f32>>, mut splats: Query<&mut SplatSettings>| {
+                        for mut splat in &mut splats {
+                            splat.point_size = change.value;
+                        }
+                    }
+                )
+                --
+                @checkbox("Eye Dome Lighting", true,
+                    |change: On<ValueChange<bool>>, mut views: Query<&mut PointCloudViewSettings>| {
+                        for mut view in &mut views {
+                            view.edl_enabled = change.value;
+                        }
+                    }
+                )
+            })
+            --
+            @section("Level of detail", true, bsn_list! {
+                @slider("Point budget (M)", 0.1, 30.0, 10.0, 0.1, 1,
+                    |change: On<ValueChange<f32>>, mut views: Query<&mut PointCloudVisibilitySettings>| {
+                        if change.is_final {
+                            for mut view in &mut views {
+                                view.point_budget = Some((change.value * 1e6) as usize);
+                            }
+                        }
+                    }
+                )
+                --
+                @slider("Min node size", 1.0, 300.0, 30.0, 1.0, 0,
+                    |change: On<ValueChange<f32>>, mut views: Query<&mut PointCloudVisibilitySettings>| {
+                        if change.is_final {
+                            for mut view in &mut views {
+                                view.min_radius = Some(change.value);
+                            }
+                        }
+                    }
+                )
+            })
+            --
+            @stats_section(false)
+            --
+            @hint("B: node bounds · H: hide panel")
+        },
+    ));
+}
 
-        dbg!(aabb);
-        // // update gradient bounds
-        // if let Some(mut material) = materials.get_mut(material) {
-        //     material.gradient_start = Some(aabb.min().z);
-        //     material.gradient_end = Some(aabb.max().z);
-        // }
+fn store_elevation(
+    clouds: Query<(&Aabb, &GlobalTransform), (With<PointCloud3d>, Added<Aabb>)>,
+    mut material: ResMut<CloudMaterial>,
+) {
+    for (aabb, global_transform) in &clouds {
+        let affine = global_transform.affine();
+        let a = affine.transform_point3a(aabb.min()).y;
+        let b = affine.transform_point3a(aabb.max()).y;
+        material.elevation = Some((a.min(b), a.max(b)));
     }
 }
 
-fn draw_gizmos(
-    point_clouds: Res<Assets<PointCloud>>,
-    entities: Query<&GlobalTransform, With<PointCloud3d>>,
-    visible_point_cloud_entities: Query<&VisiblePointCloudOctreeEntities>,
-    mut gizmos: Gizmos,
+fn apply_coloring(
+    cloud_material: Res<CloudMaterial>,
+    mut materials: ResMut<Assets<SimplePointCloudMaterial>>,
 ) {
-    // for each view
-    for visible_point_cloud_entities in visible_point_cloud_entities {
-        // for each visible point cloud in this view
-        for (entity, visible_point_cloud_entity) in &visible_point_cloud_entities.entities {
-            let Ok(global_transform) = entities.get(*entity) else {
-                continue;
-            };
-
-            let Some(point_cloud) = point_clouds.get(visible_point_cloud_entity.asset_id) else {
-                continue;
-            };
-
-            // for each visible node in this view
-            for visible_node in &visible_point_cloud_entity.node_entities {
-                // we only draw octree's gizmos
-                let Some(octree) = point_cloud.topology.as_octree() else {
-                    continue;
-                };
-
-                let Some(node) = octree.get_node(visible_node.id) else {
-                    continue;
-                };
-
-                if let Some(aabb) = &node.aabb {
-                    let center = aabb.center;
-                    let scale = aabb.half_extents.mul(2.0);
-
-                    let local_transform =
-                        Transform::from_translation(center.into()).with_scale(scale.into());
-
-                    let world_transform = global_transform.mul_transform(local_transform);
-
-                    gizmos.cube(world_transform, RED);
-                }
-            }
+    let Some(mut material) = materials.get_mut(&cloud_material.handle) else {
+        return;
+    };
+    match (cloud_material.coloring, cloud_material.elevation) {
+        (Coloring::Elevation, Some((low, high))) => {
+            material.base_color = Color::srgb(0.0, 0.2, 0.4);
+            material.end_color = Some(Color::WHITE);
+            material.gradient_direction = Some(Vec3::Y);
+            material.gradient_start = Some(low);
+            material.gradient_end = Some(high);
+            material.color_stops = [
+                (0.15, Color::srgb(0.0, 0.5, 0.7)),
+                (0.30, Color::srgb(0.2, 0.6, 0.3)),
+                (0.50, Color::srgb(0.8, 0.8, 0.4)),
+                (0.70, Color::srgb(0.6, 0.5, 0.3)),
+                (0.90, Color::srgb(0.5, 0.5, 0.5)),
+            ]
+            .into_iter()
+            .map(|(point, color)| ColorStop { color, point })
+            .collect();
+        }
+        _ => {
+            material.base_color = Color::WHITE;
+            material.end_color = None;
+            material.gradient_direction = None;
+            material.color_stops.clear();
         }
     }
 }

@@ -16,6 +16,9 @@
 - `src/visibility/budget.rs` — `PointCloudPointBudget`, `MAX_NODES` per-frame cap.
 - `src/render/prepare.rs`, `extract.rs`, `camera.rs` — render-world extraction & pipeline specialization.
 - `src/components.rs` — `ChildChunkOf`/`ChildrenChunks` entity relationship.
+- `src/server/diagnostics.rs` — `PointCloudServerDiagnosticsPlugin` (residency/loads diagnostics).
+- `examples/common/` — shared example code: Feathers settings panel/widgets (`ui.rs`), camera/UI
+  mouse arbitration (`camera_input.rs`), framing, sun, node gizmos, streaming stats.
 
 ## Critical invariants
 
@@ -28,7 +31,8 @@
 - CPU eviction must never touch a chunk that is GPU-resident or queued in `GpuUploadQueue`; GPU
   upload/eviction always runs before CPU eviction in the same frame's system chain.
 - `max_cpu_size >= max_size` always (GPU upload clones from `chunk.mesh`, so GPU residency is a
-  subset of CPU residency) — violations are clamped up with a `warn!` at plugin build time.
+  subset of CPU residency) — violations are clamped up with a `warn!` at plugin build time and
+  whenever `PointCloudServerSettings` changes (`server/diagnostics.rs::clamp_server_settings`).
 - `PointCloudLoadTasks` heaps are fully cleared (`clear_point_cloud_load_tasks`) and rebuilt every
   frame by the camera pass then the directional light cascade pass (priorities are view-dependent)
   — not tracked incrementally. `process_point_cloud_load_tasks` runs after both passes.

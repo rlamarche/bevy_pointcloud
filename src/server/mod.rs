@@ -1,4 +1,5 @@
 mod byte_source;
+mod diagnostics;
 mod eviction;
 mod infos;
 mod octree_loader;
@@ -31,6 +32,7 @@ use crate::{
 };
 
 pub use byte_source::*;
+pub use diagnostics::PointCloudServerDiagnosticsPlugin;
 pub use eviction::*;
 use infos::*;
 pub use octree_loader::*;
@@ -86,6 +88,11 @@ impl Plugin for PointCloudServerPlugin {
                         .before(PointCloudVisibilitySystems::CheckPointCloudNodesVisibility),
                     cleanup_loaders,
                     (
+                        diagnostics::clamp_server_settings.run_if(
+                            bevy::ecs::schedule::common_conditions::resource_changed::<
+                                PointCloudServerSettings,
+                            >,
+                        ),
                         update_gpu_upload_and_evict_queues,
                         load_evict_chunk_meshes,
                         evict_cpu_chunks,

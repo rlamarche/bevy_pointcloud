@@ -148,6 +148,92 @@ bytemuck = "1"
 
 bevy_panorbit_camera = "0.36.0"
 
+# Examples declare the optional loaders they need: `cargo run --example <name> --features <...>`.
+
+[[example]]
+name = "minimal"
+path = "examples/minimal.rs"
+
+[[example]]
+name = "camera"
+path = "examples/camera.rs"
+
+[[example]]
+name = "spawn"
+path = "examples/spawn.rs"
+
+[[example]]
+name = "transparency"
+path = "examples/transparency.rs"
+
+[[example]]
+name = "atmosphere"
+path = "examples/atmosphere.rs"
+
+[[example]]
+name = "texture_plans"
+path = "examples/texture_plans.rs"
+
+[[example]]
+name = "gradient"
+path = "examples/gradient.rs"
+required-features = ["las"]
+
+[[example]]
+name = "las"
+path = "examples/las.rs"
+required-features = ["las"]
+
+[[example]]
+name = "texture"
+path = "examples/texture.rs"
+required-features = ["las"]
+
+[[example]]
+name = "transmissive"
+path = "examples/transmissive.rs"
+required-features = ["las"]
+
+[[example]]
+name = "copc"
+path = "examples/copc.rs"
+required-features = ["copc"]
+
+[[example]]
+name = "pbr"
+path = "examples/pbr.rs"
+required-features = ["copc"]
+
+[[example]]
+name = "ssao"
+path = "examples/ssao.rs"
+required-features = ["copc"]
+
+[[example]]
+name = "viewer"
+path = "examples/viewer.rs"
+required-features = ["copc"]
+
+[[example]]
+name = "potree"
+path = "examples/potree.rs"
+required-features = ["potree"]
+
+[[example]]
+name = "potree_orthophoto"
+path = "examples/potree_orthophoto.rs"
+required-features = ["potree"]
+
+[[example]]
+name = "potree_http"
+path = "examples/potree_http.rs"
+required-features = ["potree", "http_source"]
+
+[[example]]
+name = "shadow_cascades"
+path = "examples/shadow_cascades.rs"
+required-features = ["potree"]
+
 # Enable a small amount of optimization in the dev profile.
 [profile.dev]
 opt-level = 1

@@ -1,9 +1,17 @@
-#![expect(missing_docs, reason = "Not all docs are written yet.")]
+//! Transmission (glass-like splats) and screen-space reflections with deferred rendering, next to
+//! regular meshes for comparison.
+//!
+//! Run with: `cargo run --example transmissive` (needs `assets/pointclouds/lion_takanawa.copc.laz`)
+//!
+//! Controls: orbit (left), pan (right), zoom (wheel), `H`: hide the panel.
+
+#![recursion_limit = "256"]
+
+mod common;
 
 use std::f32::consts::PI;
 
 use bevy::{
-    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     core_pipeline::tonemapping::Tonemapping,
     light::{atmosphere::ScatteringMedium, Atmosphere, AtmosphereEnvironmentMapLight, SunDisk},
     pbr::{
@@ -13,17 +21,79 @@ use bevy::{
     post_process::bloom::Bloom,
     prelude::*,
 };
+use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_pointcloud::prelude::*;
+
+use crate::common::prelude::*;
+
+/// The transmissive point cloud material, edited from the panel.
+#[derive(Resource)]
+struct GlassMaterial(Handle<StandardPointCloudMaterial>);
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
-        .add_plugins(FreeCameraPlugin)
-        .add_plugins(PointCloudPlugin::default())
+        .add_plugins((
+            DefaultPlugins,
+            PanOrbitCameraPlugin,
+            PointCloudPlugin::default(),
+            ExamplePlugin,
+        ))
         // Screen-space reflections require deferred rendering
         .insert_resource(DefaultOpaqueRendererMethod::deferred())
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, setup_ui))
         .run();
+}
+
+/// Edits the glass material from a slider.
+fn edit_glass(
+    edit: fn(&mut StandardPointCloudMaterial, f32),
+) -> impl Fn(On<ValueChange<f32>>, Res<GlassMaterial>, ResMut<Assets<StandardPointCloudMaterial>>)
+       + Clone
+       + Send
+       + Sync {
+    move |change, glass, mut materials| {
+        if let Some(mut material) = materials.get_mut(&glass.0) {
+            edit(&mut material, change.value);
+        }
+    }
+}
+
+fn setup_ui(mut commands: Commands) {
+    commands.spawn_scene(panel(
+        "Transmission",
+        bsn_list! {
+            @section("Glass splats", true, bsn_list! {
+                @slider("Transmission", 0.0, 1.0, 0.95, 0.01, 2,
+                    edit_glass(|material, value| material.specular_transmission = value))
+                --
+                @slider("Thickness", 0.0, 2.0, 0.45, 0.01, 2,
+                    edit_glass(|material, value| material.thickness = value))
+                --
+                @slider("IOR", 1.0, 2.5, 1.5, 0.01, 2,
+                    edit_glass(|material, value| material.ior = value))
+                --
+                @slider("Roughness", 0.0, 1.0, 0.05, 0.01, 2,
+                    edit_glass(|material, value| material.perceptual_roughness = value))
+            })
+            --
+            @checkbox("Screen-space reflections", true,
+                |change: On<ValueChange<bool>>,
+                 cameras: Query<Entity, With<Camera3d>>,
+                 mut commands: Commands| {
+                    for camera in &cameras {
+                        if change.value {
+                            commands.entity(camera).insert(ScreenSpaceReflections {
+                                min_perceptual_roughness: 0.0..0.0,
+                                ..default()
+                            });
+                        } else {
+                            commands.entity(camera).remove::<ScreenSpaceReflections>();
+                        }
+                    }
+                }
+            )
+        },
+    ));
 }
 
 fn setup(
@@ -54,7 +124,7 @@ fn setup(
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(0.0, 0.9, 2.8).looking_at(Vec3::ZERO, Vec3::Y),
-        FreeCamera::default(),
+        PanOrbitCamera::default(),
         Msaa::Off,
         AtmosphereSettings::default(),
         AtmosphereEnvironmentMapLight::default(),
@@ -125,9 +195,11 @@ fn setup(
     transmissive_pc_material.ior = 1.5;
     transmissive_pc_material.perceptual_roughness = 0.05;
 
+    let glass = pc_materials.add(transmissive_pc_material);
+    commands.insert_resource(GlassMaterial(glass.clone()));
     commands.spawn((
         PointCloud3d(transmissive_pc_handle),
-        PointCloudMaterial3d(pc_materials.add(transmissive_pc_material)),
+        PointCloudMaterial3d(glass),
         Transform::from_xyz(-0.9, -0.25, 0.95),
         SplatSettings {
             splat: Some(meshes.add(Sphere::new(1.0).mesh().uv(16, 10))),

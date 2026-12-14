@@ -20,9 +20,17 @@ use crate::{
     ServerPointClouds, VisiblePointCloudOctreeEntities,
 };
 
+/// Tracks total bytes of GPU-resident chunk vertex buffers across all server-managed chunks.
 #[derive(Resource, Default)]
 pub struct PointCloudServerTotalSize {
     pub(crate) total_size: usize,
+}
+
+impl PointCloudServerTotalSize {
+    /// Total bytes of GPU-resident chunk vertex buffers.
+    pub fn total_size(&self) -> usize {
+        self.total_size
+    }
 }
 
 /// Tracks total bytes of CPU-resident chunk payloads (`PointCloudChunk::mesh`) across all
@@ -30,6 +38,13 @@ pub struct PointCloudServerTotalSize {
 #[derive(Resource, Default)]
 pub struct PointCloudCpuServerTotalSize {
     pub(crate) total_size: usize,
+}
+
+impl PointCloudCpuServerTotalSize {
+    /// Total bytes of CPU-resident chunk payloads.
+    pub fn total_size(&self) -> usize {
+        self.total_size
+    }
 }
 
 /// Removes cached loaders and unregisters deleted point clouds from [`ServerPointClouds`].

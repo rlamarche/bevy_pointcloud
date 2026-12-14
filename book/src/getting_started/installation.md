@@ -75,7 +75,7 @@ The repository's `examples/` directory contains sample apps, such as `minimal`, 
 cargo run --example minimal --release
 ```
 
-None of the examples declare `required-features`, so they build with the default features.
+Examples using an optional loader declare it with `required-features`: add the matching `--features` (for instance `--features potree` for `potree`). See [Examples](../user_guide/examples.md).
 
 ## Performance Tip
 
