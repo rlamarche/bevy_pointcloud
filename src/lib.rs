@@ -53,8 +53,9 @@ use crate::render::RenderPointCloudPlugin;
 pub struct PointCloudPlugin {
     /// Debugging flags that can optionally be set when constructing the renderer.
     pub debug_flags: RenderDebugFlags,
+    /// Memory budgets and loading limits of the point cloud server.
     #[cfg(feature = "server")]
-    settings: PointCloudServerSettings,
+    pub settings: PointCloudServerSettings,
 }
 
 impl Plugin for PointCloudPlugin {
