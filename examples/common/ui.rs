@@ -30,10 +30,11 @@ use bevy::{
         theme::{ThemeBackgroundColor, ThemeTextColor, ThemedText, UiTheme},
         tokens, FeathersPlugins,
     },
-    input_focus::tab_navigation::TabGroup,
+    input_focus::{tab_navigation::TabGroup, InputFocus},
     picking::events::{PointerClick, PointerDrag},
     prelude::*,
     scene::{bsn, bsn_list, Scene, SceneList},
+    text::EditableText,
     ui::Checked,
     ui_widgets::{
         checkbox_self_update, slider_self_update, Activate, RadioGroup, ScrollArea,
@@ -51,7 +52,13 @@ impl Plugin for ExampleUiPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FeathersPlugins)
             .insert_resource(UiTheme(create_dark_theme()))
-            .add_systems(Update, (toggle_panels_visibility, sync_sections));
+            .add_systems(
+                Update,
+                (
+                    toggle_panels_visibility.run_if(not(is_typing)),
+                    sync_sections,
+                ),
+            );
     }
 }
 
@@ -170,6 +177,8 @@ pub fn panel(title: &str, contents: impl SceneList) -> impl Scene {
             ScrollArea
             ThemeBackgroundColor(tokens::PANE_BODY_BG)
             Children [
+                @super::stats::perf_section(true)
+                --
                 {contents}
             ]
         ]
@@ -419,7 +428,11 @@ fn disclosure_toggle(open: bool) -> impl Scene {
     }
 }
 
-fn find_section(entity: Entity, parents: &Query<&ChildOf>, sections: &Query<&mut Section>) -> Option<Entity> {
+fn find_section(
+    entity: Entity,
+    parents: &Query<&ChildOf>,
+    sections: &Query<&mut Section>,
+) -> Option<Entity> {
     parents
         .iter_ancestors(entity)
         .find(|ancestor| sections.contains(*ancestor))
@@ -528,6 +541,13 @@ fn drag_panel(
     } else {
         transform.translation.y = px(drag.delta.y);
     }
+}
+
+/// Run condition: a text field has the keyboard focus, so keyboard shortcuts must be ignored.
+pub fn is_typing(focus: Option<Res<InputFocus>>, fields: Query<(), With<EditableText>>) -> bool {
+    focus
+        .and_then(|focus| focus.get())
+        .is_some_and(|entity| fields.contains(entity))
 }
 
 fn toggle_panels_visibility(

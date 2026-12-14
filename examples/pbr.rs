@@ -27,7 +27,7 @@ use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_pointcloud::{prelude::*, ClassificationExt, CopcLoader, FilterClassification};
 use las::point::Classification;
 
-use crate::common::{prelude::*, stats::stats_section};
+use crate::common::prelude::*;
 
 const DEFAULT_PATH: &str = "assets/pointclouds/lion_takanawa_normals.copc.laz";
 
@@ -35,7 +35,9 @@ const DEFAULT_PATH: &str = "assets/pointclouds/lion_takanawa_normals.copc.laz";
 struct CloudMaterial(Handle<StandardPointCloudMaterial>);
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| DEFAULT_PATH.to_owned());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_PATH.to_owned());
 
     App::new()
         .add_plugins((
@@ -49,12 +51,16 @@ fn main() {
             Startup,
             (
                 setup,
-                move |commands: Commands,
-                      materials: ResMut<Assets<StandardPointCloudMaterial>>,
-                      server: Res<PointCloudServer>| {
-                    load_point_cloud(&path, commands, materials, server)
-                },
-                setup_ui,
+                (
+                    move |commands: Commands,
+                          materials: ResMut<Assets<StandardPointCloudMaterial>>,
+                          server: Res<PointCloudServer>| {
+                        load_point_cloud(&path, commands, materials, server)
+                    },
+                    // Needs the `CloudMaterial` inserted by `load_point_cloud`.
+                    setup_ui,
+                )
+                    .chain(),
             ),
         )
         .run();
@@ -115,14 +121,16 @@ fn load_point_cloud(
     mut materials: ResMut<Assets<StandardPointCloudMaterial>>,
     point_cloud_server: Res<PointCloudServer>,
 ) -> Result {
-    let point_cloud = point_cloud_server
-        .load_with_settings::<CopcLoader<_>>(FileSource::open(path)?, |settings| {
+    let point_cloud = point_cloud_server.load_with_settings::<CopcLoader<_>>(
+        FileSource::open(path)?,
+        |settings| {
             settings.load_normals = true;
             settings.filter_classification = FilterClassification::Exclude(HashSet::from([
                 Classification::HighVegetation.as_u8(),
                 Classification::LowVegetation.as_u8(),
             ]));
-        });
+        },
+    );
     let material = materials.add(StandardMaterial {
         cull_mode: None,
         ..default()
@@ -152,7 +160,7 @@ fn load_point_cloud(
     Ok(())
 }
 
-fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
+fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>, material: Res<CloudMaterial>) {
     commands.spawn_scene(panel(
         "PBR",
         bsn_list! {
@@ -160,22 +168,12 @@ fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
             --
             @section("Material", true, bsn_list! {
                 @slider("Roughness", 0.0, 1.0, 0.5, 0.01, 2,
-                    |change: On<ValueChange<f32>>,
-                     material: Res<CloudMaterial>,
-                     mut materials: ResMut<Assets<StandardPointCloudMaterial>>| {
-                        if let Some(mut material) = materials.get_mut(&material.0) {
-                            material.perceptual_roughness = change.value;
-                        }
-                    }
+                    edit_asset(material.0.clone(), |material: &mut StandardPointCloudMaterial, value| {
+                        material.perceptual_roughness = value;
+                    })
                 )
                 --
-                @slider("Point size", 0.1, 4.0, 1.0, 0.1, 1,
-                    |change: On<ValueChange<f32>>, mut splats: Query<&mut SplatSettings>| {
-                        for mut splat in &mut splats {
-                            splat.point_size = change.value;
-                        }
-                    }
-                )
+                @point_size_slider::<()>(0.1, 4.0, 1.0, 0.1, 1)
             })
             --
             @section("Effects", true, bsn_list! {

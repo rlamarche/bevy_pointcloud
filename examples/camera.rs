@@ -64,10 +64,34 @@ fn setup(
         point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(0.5).mesh().ico(16)?);
 
     let spheres = [
-        (PointSizeMode::WorldSpace, 0.02, Color::srgb(1.0, 0.3, 0.3), Vec3::new(0.0, -0.8, -0.8), "World space (m)"),
-        (PointSizeMode::LocalSpace, 0.02, Color::srgb(0.3, 1.0, 0.3), Vec3::new(0.0, -0.8, 0.8), "Local space"),
-        (PointSizeMode::ScreenPixels, 6.0, Color::srgb(0.3, 0.5, 1.0), Vec3::new(0.0, 0.8, -0.8), "Screen pixels"),
-        (PointSizeMode::ScreenPixelsLocal, 6.0, Color::srgb(1.0, 1.0, 0.3), Vec3::new(0.0, 0.8, 0.8), "Screen pixels × scale"),
+        (
+            PointSizeMode::WorldSpace,
+            0.02,
+            Color::srgb(1.0, 0.3, 0.3),
+            Vec3::new(0.0, -0.8, -0.8),
+            "World space (m)",
+        ),
+        (
+            PointSizeMode::LocalSpace,
+            0.02,
+            Color::srgb(0.3, 1.0, 0.3),
+            Vec3::new(0.0, -0.8, 0.8),
+            "Local space",
+        ),
+        (
+            PointSizeMode::ScreenPixels,
+            6.0,
+            Color::srgb(0.3, 0.5, 1.0),
+            Vec3::new(0.0, 0.8, -0.8),
+            "Screen pixels",
+        ),
+        (
+            PointSizeMode::ScreenPixelsLocal,
+            6.0,
+            Color::srgb(1.0, 1.0, 0.3),
+            Vec3::new(0.0, 0.8, 0.8),
+            "Screen pixels × scale",
+        ),
     ];
     for (mode, size, color, position, name) in spheres {
         commands.spawn((
@@ -112,13 +136,7 @@ fn setup_ui(mut commands: Commands) {
                 }
             )
             --
-            @checkbox("Round splats", false,
-                |change: On<ValueChange<bool>>, mut splats: Query<&mut SplatSettings>| {
-                    for mut splat in &mut splats {
-                        splat.radius = change.value.then_some(0.5);
-                    }
-                }
-            )
+            @round_splats_checkbox::<()>(false)
             --
             @hint("P: projection · H: hide panel")
         },

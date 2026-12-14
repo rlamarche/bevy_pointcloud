@@ -23,11 +23,11 @@ impl Plugin for CameraInputPlugin {
         app.init_resource::<PointerOwner>()
             .init_resource::<PointerOverUi>()
             .add_systems(
-            PreUpdate,
-            (update_pointer_owner, gate_camera_controllers)
-                .chain()
-                .after(PickingSystems::Hover),
-        );
+                PreUpdate,
+                (update_pointer_owner, gate_camera_controllers)
+                    .chain()
+                    .after(PickingSystems::Hover),
+            );
     }
 }
 
@@ -55,17 +55,15 @@ fn update_pointer_owner(
     mut owner: ResMut<PointerOwner>,
     mut pointer_over_ui: ResMut<PointerOverUi>,
 ) {
-    let over_ui = hover_map
-        .get(&PointerId::Mouse)
-        .is_some_and(|hovered| {
-            hovered.keys().any(|entity| {
-                // Nodes letting the pointer through (e.g. the full-window plane of
-                // `DiagnosticsOverlay`, `should_block_lower: false`) are not "over the UI".
-                ui_nodes
-                    .get(*entity)
-                    .is_ok_and(|pickable| pickable.is_none_or(|pickable| pickable.should_block_lower))
-            })
-        });
+    let over_ui = hover_map.get(&PointerId::Mouse).is_some_and(|hovered| {
+        hovered.keys().any(|entity| {
+            // Nodes letting the pointer through (e.g. the full-window plane of
+            // `DiagnosticsOverlay`, `should_block_lower: false`) are not "over the UI".
+            ui_nodes
+                .get(*entity)
+                .is_ok_and(|pickable| pickable.is_none_or(|pickable| pickable.should_block_lower))
+        })
+    });
     pointer_over_ui.set_if_neq(PointerOverUi(over_ui));
 
     // Bevy only resets the keyboard on focus loss: a button released outside of a focused window

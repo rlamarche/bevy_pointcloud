@@ -11,7 +11,7 @@ impl Plugin for NodeBoundsPlugin {
         app.init_resource::<ShowNodeBounds>().add_systems(
             Update,
             (
-                toggle_node_bounds,
+                toggle_node_bounds.run_if(not(super::ui::is_typing)),
                 draw_node_bounds.run_if(|show: Res<ShowNodeBounds>| show.0),
             ),
         );

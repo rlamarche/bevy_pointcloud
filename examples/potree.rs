@@ -10,25 +10,19 @@
 
 mod common;
 
-use std::{borrow::Cow, f32::consts::PI};
+use std::f32::consts::PI;
 
-use bevy::{
-    dev_tools::diagnostics_overlay::{DiagnosticsOverlay, DiagnosticsOverlayPlugin},
-    diagnostic::FrameTimeDiagnosticsPlugin,
-    ecs::template::OptionTemplate,
-    prelude::*,
-    window::PresentMode,
-};
+use bevy::{ecs::template::OptionTemplate, prelude::*, window::PresentMode};
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_pointcloud::{
     potree::{PotreeAssetSource, PotreeLoader},
     prelude::*,
     render::SplatMeshes,
-    PointCloudServerSettings, PointCloudVisiblityPlugin, PointSizeModeTemplate, RenderMode,
-    RenderModes, SplatOrientationTemplate, StandardPointCloudMaterial,
+    PointCloudServerSettings, PointSizeModeTemplate, RenderMode, RenderModes,
+    SplatOrientationTemplate, StandardPointCloudMaterial,
 };
 
-use crate::common::{prelude::*, stats::stats_section};
+use crate::common::prelude::*;
 
 /// Initial clipping distance (clipping planes at `y = ±CLIP_DISTANCE`).
 const CLIP_DISTANCE: f32 = 20.0;
@@ -65,8 +59,6 @@ fn main() {
             ..default()
         }))
         .add_plugins((
-            FrameTimeDiagnosticsPlugin::default(),
-            DiagnosticsOverlayPlugin,
             PanOrbitCameraPlugin,
             PointCloudPlugin::default(),
             ExamplePlugin,
@@ -101,16 +93,6 @@ fn setup(
     point_cloud_server: Res<PointCloudServer>,
     splat_meshes: Res<SplatMeshes>,
 ) -> Result {
-    commands.spawn(DiagnosticsOverlay {
-        title: Cow::Borrowed("Statistics"),
-        items: vec![
-            FrameTimeDiagnosticsPlugin::FPS.into(),
-            FrameTimeDiagnosticsPlugin::FRAME_TIME.into(),
-            PointCloudVisiblityPlugin::VISIBILITY_CHECK_TIME.into(),
-            PointCloudVisiblityPlugin::BUDGET.into(),
-        ],
-    });
-
     let clipping_planes = vec![
         Vec4::new(0.0, -1.0, 0.0, CLIP_DISTANCE),
         Vec4::new(0.0, 1.0, 0.0, CLIP_DISTANCE),
@@ -220,14 +202,12 @@ fn spawn_point_cloud(commands: &mut Commands, shared_state: &SharedState) {
             }
         })
         .id();
-    commands
-        .entity(entity)
-        .insert((
-            ChildOf(shared_state.parent_entity),
-            FrameOnLoad {
-                recenter: Recenter::OnGround,
-            },
-        ));
+    commands.entity(entity).insert((
+        ChildOf(shared_state.parent_entity),
+        FrameOnLoad {
+            recenter: Recenter::OnGround,
+        },
+    ));
     apply_material(commands.entity(entity), shared_state);
 }
 
@@ -262,30 +242,14 @@ fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
                 --
                 @checkbox("Weighted splats", false, set_weighted_splats)
                 --
-                @checkbox("Eye Dome Lighting", false,
-                    |change: On<ValueChange<bool>>, mut views: Query<&mut PointCloudViewSettings, With<Camera>>| {
-                        for mut view in &mut views {
-                            view.edl_enabled = change.value;
-                        }
-                    }
-                )
+                @edl_checkbox(false)
             })
             --
             @section("Splats", true, bsn_list! {
-                @slider("Point size", 0.1, 4.0, 1.0, 0.1, 1,
-                    |change: On<ValueChange<f32>>, mut splats: Query<&mut SplatSettings, With<MyPointCloud>>| {
-                        for mut splat in &mut splats {
-                            splat.point_size = change.value;
-                        }
-                    }
-                )
+                @point_size_slider::<With<MyPointCloud>>(0.1, 4.0, 1.0, 0.1, 1)
                 --
                 @checkbox("Adaptive point size", true,
-                    |change: On<ValueChange<bool>>, mut splats: Query<&mut SplatSettings, With<MyPointCloud>>| {
-                        for mut splat in &mut splats {
-                            splat.adaptive_point_size = change.value;
-                        }
-                    }
+                    edit_components::<SplatSettings, With<MyPointCloud>, bool>(|splat, value| splat.adaptive_point_size = value)
                 )
                 --
                 @choice(
@@ -315,45 +279,12 @@ fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
             @section("Level of detail", false, bsn_list! {
                 @hint("Applied when the slider is released.")
                 --
-                @slider("Camera budget (M pts)", 0.1, 20.0, 10.0, 0.1, 1,
-                    |change: On<ValueChange<f32>>, mut views: Query<&mut PointCloudVisibilitySettings, With<Camera>>| {
-                        if change.is_final {
-                            for mut view in &mut views {
-                                view.point_budget = Some((change.value * 1e6) as usize);
-                            }
-                        }
-                    }
-                )
+                @camera_lod_sliders(&PointCloudVisibilitySettings::default())
                 --
-                @slider("Camera min node size", 1.0, 300.0, 30.0, 1.0, 0,
-                    |change: On<ValueChange<f32>>, mut views: Query<&mut PointCloudVisibilitySettings, With<Camera>>| {
-                        if change.is_final {
-                            for mut view in &mut views {
-                                view.min_radius = Some(change.value);
-                            }
-                        }
-                    }
-                )
-                --
-                @slider("Shadow budget (M pts)", 0.1, 10.0, 1.0, 0.1, 1,
-                    |change: On<ValueChange<f32>>, mut views: Query<&mut PointCloudVisibilitySettings, With<DirectionalLight>>| {
-                        if change.is_final {
-                            for mut view in &mut views {
-                                view.point_budget = Some((change.value * 1e6) as usize);
-                            }
-                        }
-                    }
-                )
-                --
-                @slider("Shadow min node size", 1.0, 300.0, 30.0, 1.0, 0,
-                    |change: On<ValueChange<f32>>, mut views: Query<&mut PointCloudVisibilitySettings, With<DirectionalLight>>| {
-                        if change.is_final {
-                            for mut view in &mut views {
-                                view.min_radius = Some(change.value);
-                            }
-                        }
-                    }
-                )
+                @shadow_lod_sliders(&PointCloudVisibilitySettings {
+                    point_budget: Some(1_000_000),
+                    ..default()
+                })
             })
             --
             @sun_section(&day_cycle)
@@ -376,9 +307,7 @@ fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
                         }
                     )
                     --
-                    @button("Reframe", |_: On<Activate>, mut commands: Commands| {
-                        commands.trigger(ReframeCamera);
-                    })
+                    @reframe_button()
                 })
             })
             --

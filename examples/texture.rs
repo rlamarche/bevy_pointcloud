@@ -49,7 +49,8 @@ fn main() {
         .add_systems(Startup, (setup, setup_ui))
         .add_systems(Update, animate_uv)
         .add_observer(
-            |choice: On<Choice<UVMapping>>, mut splats: Query<&mut SplatSettings, With<Mappable>>| {
+            |choice: On<Choice<UVMapping>>,
+             mut splats: Query<&mut SplatSettings, With<Mappable>>| {
                 for mut splat in &mut splats {
                     splat.uv_mapping = choice.0;
                 }
@@ -108,15 +109,40 @@ fn setup(
         cull_mode: None,
         ..default()
     });
-    let uv_transform = Affine2::from_scale_angle_translation(Vec2::splat(2.0), 0.0, Vec2::splat(-0.5));
+    let uv_transform =
+        Affine2::from_scale_angle_translation(Vec2::splat(2.0), 0.0, Vec2::splat(-0.5));
 
     // Spheres: one per orientation/mapping combination, labelled by their position.
     let sphere = point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(0.5).mesh().ico(4)?);
     let spheres = [
-        (SplatOrientation::FaceNormal, UVMapping::SplatOnly, PointSizeMode::ScreenPixelsLocal, 80.0, Vec3::ZERO),
-        (SplatOrientation::Billboard, UVMapping::Planar, PointSizeMode::LocalSpace, 0.1, Vec3::new(0.0, 5.0, -5.0)),
-        (SplatOrientation::FaceNormal, UVMapping::Planar, PointSizeMode::LocalSpace, 0.1, Vec3::new(0.0, 5.0, 0.0)),
-        (SplatOrientation::FaceNormal, UVMapping::Combined, PointSizeMode::LocalSpace, 0.1, Vec3::new(0.0, 5.0, 5.0)),
+        (
+            SplatOrientation::FaceNormal,
+            UVMapping::SplatOnly,
+            PointSizeMode::ScreenPixelsLocal,
+            80.0,
+            Vec3::ZERO,
+        ),
+        (
+            SplatOrientation::Billboard,
+            UVMapping::Planar,
+            PointSizeMode::LocalSpace,
+            0.1,
+            Vec3::new(0.0, 5.0, -5.0),
+        ),
+        (
+            SplatOrientation::FaceNormal,
+            UVMapping::Planar,
+            PointSizeMode::LocalSpace,
+            0.1,
+            Vec3::new(0.0, 5.0, 0.0),
+        ),
+        (
+            SplatOrientation::FaceNormal,
+            UVMapping::Combined,
+            PointSizeMode::LocalSpace,
+            0.1,
+            Vec3::new(0.0, 5.0, 5.0),
+        ),
     ];
     for (orientation, uv_mapping, point_size_mode, point_size, position) in spheres {
         commands.spawn((
@@ -140,9 +166,15 @@ fn setup(
 
     // Planes and the lion follow the UV mapping chosen in the panel.
     let plane = point_cloud_server.load::<PointCloudMeshLoader>(
-        Plane3d::new(Vec3::Z, Vec2::ONE).mesh().subdivisions(49).build(),
+        Plane3d::new(Vec3::Z, Vec2::ONE)
+            .mesh()
+            .subdivisions(49)
+            .build(),
     );
-    for (orientation, y) in [(SplatOrientation::FaceNormal, 0.0), (SplatOrientation::Billboard, -2.0)] {
+    for (orientation, y) in [
+        (SplatOrientation::FaceNormal, 0.0),
+        (SplatOrientation::Billboard, -2.0),
+    ] {
         commands.spawn((
             Mappable,
             PointCloud3d(plane.clone()),

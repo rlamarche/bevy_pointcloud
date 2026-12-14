@@ -107,7 +107,12 @@ fn main() -> AppExit {
             .add_systems(Startup, setup_ui)
             .add_systems(
                 Update,
-                (handle_input, update_hud, draw_shadow_only_nodes, sync_controls),
+                (
+                    handle_input,
+                    update_hud,
+                    draw_shadow_only_nodes,
+                    sync_controls,
+                ),
             )
             .add_observer(on_camera_preset);
     }
@@ -361,11 +366,7 @@ fn setup_ui(mut commands: Commands, sun: Res<Sun>) {
             --
             @section("Light pass", true, bsn_list! {
                 @checkbox("Shadow maps (S)", true,
-                    |change: On<ValueChange<bool>>, mut lights: Query<&mut DirectionalLight>| {
-                        for mut light in &mut lights {
-                            light.shadow_maps_enabled = change.value;
-                        }
-                    }
+                    edit_components::<DirectionalLight, (), bool>(|light, value| light.shadow_maps_enabled = value)
                 )
                 Control::ShadowMaps
                 --
@@ -414,7 +415,11 @@ fn sync_controls(
     sun: Res<Sun>,
     show_gizmos: Res<ShowGizmos>,
     lights: Query<
-        (&DirectionalLight, Ref<PointCloudVisibilitySettings>, Has<SkipPointCloudVisibility>),
+        (
+            &DirectionalLight,
+            Ref<PointCloudVisibilitySettings>,
+            Has<SkipPointCloudVisibility>,
+        ),
         Without<Camera>,
     >,
     controls: Query<(Entity, &Control, Option<&SliderValue>, Has<Checked>)>,

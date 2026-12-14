@@ -1,6 +1,7 @@
 //! Code shared by the examples (not an example itself: Cargo ignores `examples/*/mod.rs`).
 //!
 //! - [`camera_input`]: keeps the UI and the camera controllers from fighting over the mouse;
+//! - [`controls`]: settings widgets shared by several examples (point size, LOD, EDL…);
 //! - [`framing`]: recenters point clouds and frames the camera once their bounds are known;
 //! - [`gizmos`]: draws the bounds of the visible octree nodes (`B`);
 //! - [`stats`]: streaming statistics and memory budgets;
@@ -11,6 +12,7 @@
 #![allow(dead_code, reason = "shared between examples, each one uses a subset")]
 
 pub mod camera_input;
+pub mod controls;
 pub mod framing;
 pub mod gizmos;
 pub mod stats;
@@ -39,11 +41,17 @@ impl Plugin for ExamplePlugin {
 #[allow(unused_imports, reason = "each example only uses a subset")]
 pub mod prelude {
     pub use super::{
+        controls::{
+            camera_lod_sliders, edit_asset, edit_components, edit_components_on_release,
+            edl_checkbox, lod_section, point_size_slider, reframe_button, round_splats_checkbox,
+            shadow_lod_sliders,
+        },
         framing::{FrameOnLoad, Recenter, ReframeCamera},
+        stats::stats_section,
         sun::{sun_section, DayCycle, SunPlugin},
         ui::{
-            button, checkbox, choice, dynamic_text, hint, label_row, panel, row, section, slider,
-            Choice, ChoiceAppExt,
+            button, checkbox, choice, dynamic_text, hint, is_typing, label_row, panel, row,
+            section, slider, Choice, ChoiceAppExt,
         },
         ExamplePlugin,
     };

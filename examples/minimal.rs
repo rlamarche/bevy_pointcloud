@@ -11,7 +11,11 @@ use bevy_pointcloud::prelude::*;
 
 fn main() {
     App::new()
-        .add_plugins((DefaultPlugins, PanOrbitCameraPlugin, PointCloudPlugin::default()))
+        .add_plugins((
+            DefaultPlugins,
+            PanOrbitCameraPlugin,
+            PointCloudPlugin::default(),
+        ))
         .add_systems(Startup, setup)
         .run();
 }
@@ -22,7 +26,8 @@ fn setup(
     mut materials: ResMut<Assets<StandardPointCloudMaterial>>,
 ) -> Result {
     // Any Bevy mesh can be turned into a point cloud: each vertex becomes a point.
-    let point_cloud = point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(0.5).mesh().ico(8)?);
+    let point_cloud =
+        point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(0.5).mesh().ico(8)?);
 
     commands.spawn((
         PointCloud3d(point_cloud),

@@ -39,7 +39,7 @@ fn main() {
             progress: 0.28,
             ..default()
         })
-        .add_systems(Startup, (setup, setup_ui))
+        .add_systems(Startup, (setup, setup_ui.after(setup)))
         .run();
 }
 
@@ -97,7 +97,9 @@ fn setup(
     commands.insert_resource(CloudMaterial(material.clone()));
 
     commands.spawn((
-        PointCloud3d(point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(0.8).mesh().ico(8)?)),
+        PointCloud3d(
+            point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(0.8).mesh().ico(8)?),
+        ),
         PointCloudMaterial3d(material),
         Transform::from_xyz(0.0, 0.6, 0.0),
         SplatSettings {
@@ -113,7 +115,7 @@ fn setup(
     Ok(())
 }
 
-fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
+fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>, material: Res<CloudMaterial>) {
     commands.spawn_scene(panel(
         "Atmosphere",
         bsn_list! {
@@ -121,32 +123,18 @@ fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
             --
             @section("Material", true, bsn_list! {
                 @slider("Roughness", 0.0, 1.0, 0.22, 0.01, 2,
-                    |change: On<ValueChange<f32>>,
-                     material: Res<CloudMaterial>,
-                     mut materials: ResMut<Assets<StandardPointCloudMaterial>>| {
-                        if let Some(mut material) = materials.get_mut(&material.0) {
-                            material.perceptual_roughness = change.value;
-                        }
-                    }
+                    edit_asset(material.0.clone(), |material: &mut StandardPointCloudMaterial, value| {
+                        material.perceptual_roughness = value;
+                    })
                 )
                 --
                 @slider("Reflectance", 0.0, 1.0, 0.85, 0.01, 2,
-                    |change: On<ValueChange<f32>>,
-                     material: Res<CloudMaterial>,
-                     mut materials: ResMut<Assets<StandardPointCloudMaterial>>| {
-                        if let Some(mut material) = materials.get_mut(&material.0) {
-                            material.reflectance = change.value;
-                        }
-                    }
+                    edit_asset(material.0.clone(), |material: &mut StandardPointCloudMaterial, value| {
+                        material.reflectance = value;
+                    })
                 )
                 --
-                @slider("Point size", 0.005, 0.08, 0.025, 0.005, 3,
-                    |change: On<ValueChange<f32>>, mut splats: Query<&mut SplatSettings>| {
-                        for mut splat in &mut splats {
-                            splat.point_size = change.value;
-                        }
-                    }
-                )
+                @point_size_slider::<()>(0.005, 0.08, 0.025, 0.005, 3)
             })
             --
             @hint("Space: animate the sun · H: hide panel")

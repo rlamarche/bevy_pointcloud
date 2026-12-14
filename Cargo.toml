@@ -65,8 +65,8 @@ trace = []
 trace_tracy = ["trace", "bevy/trace_tracy"]
 webgl2 = ["bevy/webgl2"]
 webgpu = ["bevy/webgpu"]
-experimental_pbr_pcss = []
-pbr_light_textures = []
+experimental_pbr_pcss = ["bevy/experimental_pbr_pcss"]
+pbr_light_textures = ["bevy/pbr_light_textures"]
 potree = ["dep:serde_json", "dep:potree", "potree/async"]
 potree_fs = ["potree", "potree/fs"]
 copc = ["dep:copc-streaming", "dep:async-lock"]
@@ -139,6 +139,9 @@ bevy = {
         "bevy_feathers",
         "bevy_dev_tools",
         "dynamic_linking",
+        # `viewer`: LAS files from `http(s)://` URLs through the asset server.
+        "http",
+        "https",
     ]
 }
 
@@ -147,6 +150,10 @@ bevy = {
 bytemuck = "1"
 
 bevy_panorbit_camera = "0.36.0"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+# The `viewer` reads the point cloud URL from the page query string on the web.
+web-sys = { version = "0.3", features = ["Location", "UrlSearchParams", "Window"] }
 
 # Examples declare the optional loaders they need: `cargo run --example <name> --features <...>`.
 
@@ -223,11 +230,6 @@ required-features = ["potree"]
 name = "potree_orthophoto"
 path = "examples/potree_orthophoto.rs"
 required-features = ["potree"]
-
-[[example]]
-name = "potree_http"
-path = "examples/potree_http.rs"
-required-features = ["potree", "http_source"]
 
 [[example]]
 name = "shadow_cascades"

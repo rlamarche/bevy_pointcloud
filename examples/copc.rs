@@ -14,7 +14,7 @@ use bevy::{camera::primitives::Aabb, prelude::*};
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_pointcloud::{prelude::*, ColorStop, CopcLoader};
 
-use crate::common::{prelude::*, stats::stats_section};
+use crate::common::prelude::*;
 
 const DEFAULT_PATH: &str = "assets/pointclouds/lion_takanawa.copc.laz";
 
@@ -36,7 +36,9 @@ struct CloudMaterial {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| DEFAULT_PATH.to_owned());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_PATH.to_owned());
 
     App::new()
         .add_plugins((
@@ -51,15 +53,22 @@ fn main() {
             (
                 move |commands: Commands,
                       materials: ResMut<Assets<SimplePointCloudMaterial>>,
-                      server: Res<PointCloudServer>| setup(&path, commands, materials, server),
+                      server: Res<PointCloudServer>| {
+                    setup(&path, commands, materials, server)
+                },
                 setup_ui,
             ),
         )
         .add_systems(PostUpdate, store_elevation)
-        .add_systems(Update, apply_coloring.run_if(resource_changed::<CloudMaterial>))
-        .add_observer(|choice: On<Choice<Coloring>>, mut material: ResMut<CloudMaterial>| {
-            material.coloring = choice.0;
-        })
+        .add_systems(
+            Update,
+            apply_coloring.run_if(resource_changed::<CloudMaterial>),
+        )
+        .add_observer(
+            |choice: On<Choice<Coloring>>, mut material: ResMut<CloudMaterial>| {
+                material.coloring = choice.0;
+            },
+        )
         .run();
 }
 
@@ -85,10 +94,12 @@ fn setup(
         },
     ));
 
-    let point_cloud = point_cloud_server
-        .load_with_settings::<CopcLoader<_>>(FileSource::open(path)?, |settings| {
+    let point_cloud = point_cloud_server.load_with_settings::<CopcLoader<_>>(
+        FileSource::open(path)?,
+        |settings| {
             settings.load_normals = true;
-        });
+        },
+    );
     let handle = materials.add(SimplePointCloudMaterial {
         weighted_splats: true,
         ..default()
@@ -131,44 +142,12 @@ fn setup_ui(mut commands: Commands) {
                     Coloring::File,
                 )
                 --
-                @slider("Point size", 0.1, 4.0, 1.0, 0.1, 1,
-                    |change: On<ValueChange<f32>>, mut splats: Query<&mut SplatSettings>| {
-                        for mut splat in &mut splats {
-                            splat.point_size = change.value;
-                        }
-                    }
-                )
+                @point_size_slider::<()>(0.1, 4.0, 1.0, 0.1, 1)
                 --
-                @checkbox("Eye Dome Lighting", true,
-                    |change: On<ValueChange<bool>>, mut views: Query<&mut PointCloudViewSettings>| {
-                        for mut view in &mut views {
-                            view.edl_enabled = change.value;
-                        }
-                    }
-                )
+                @edl_checkbox(true)
             })
             --
-            @section("Level of detail", true, bsn_list! {
-                @slider("Point budget (M)", 0.1, 30.0, 10.0, 0.1, 1,
-                    |change: On<ValueChange<f32>>, mut views: Query<&mut PointCloudVisibilitySettings>| {
-                        if change.is_final {
-                            for mut view in &mut views {
-                                view.point_budget = Some((change.value * 1e6) as usize);
-                            }
-                        }
-                    }
-                )
-                --
-                @slider("Min node size", 1.0, 300.0, 30.0, 1.0, 0,
-                    |change: On<ValueChange<f32>>, mut views: Query<&mut PointCloudVisibilitySettings>| {
-                        if change.is_final {
-                            for mut view in &mut views {
-                                view.min_radius = Some(change.value);
-                            }
-                        }
-                    }
-                )
-            })
+            @lod_section(true, &PointCloudVisibilitySettings::default())
             --
             @stats_section(false)
             --

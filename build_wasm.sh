@@ -1,4 +1,9 @@
 #!/bin/sh
+#
+# Usage: ./build_wasm.sh <example>
+#
+# Set FAST=1 for a quicker development build: no LTO, parallel codegen and no wasm-opt
+# (bigger and slower wasm, much shorter build). Deploy builds should not use it.
 
 set -ex
 
@@ -11,6 +16,11 @@ set -ex
 # * Next we need to compile everything with the `atomics` and `bulk-memory`
 #   features enabled, ensuring that LLVM will generate atomic instructions,
 #   shared memory, passive segments, etc.
+
+if [ -n "$FAST" ]; then
+  export CARGO_PROFILE_WASM_RELEASE_LTO=false
+  export CARGO_PROFILE_WASM_RELEASE_CODEGEN_UNITS=16
+fi
 
 RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
   -C link-arg=--shared-memory \
@@ -25,4 +35,7 @@ RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
 
 
 wasm-bindgen --target web  --out-dir ./wasm --out-name "bevy_pointcloud"  ./target/wasm32-unknown-unknown/wasm-release/examples/$1.wasm
-wasm-opt -O -ol 100 -s 100 -o wasm/bevy_pointcloud_bg.wasm wasm/bevy_pointcloud_bg.wasm
+
+if [ -z "$FAST" ]; then
+  wasm-opt -O -ol 100 -s 100 -o wasm/bevy_pointcloud_bg.wasm wasm/bevy_pointcloud_bg.wasm
+fi

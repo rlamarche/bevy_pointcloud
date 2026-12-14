@@ -54,7 +54,10 @@ pub struct ReframeCamera;
 struct PendingFrame(u8);
 
 fn recenter_on_load(
-    mut clouds: Query<(Entity, &Aabb, &FrameOnLoad, &mut Transform), (With<PointCloud3d>, Added<Aabb>)>,
+    mut clouds: Query<
+        (Entity, &Aabb, &FrameOnLoad, &mut Transform),
+        (With<PointCloud3d>, Added<Aabb>),
+    >,
     mut commands: Commands,
 ) {
     for (entity, aabb, frame, mut transform) in &mut clouds {

@@ -55,10 +55,15 @@ fn main() {
         ))
         .add_choice::<Blending>()
         .add_systems(Startup, (setup, setup_ui))
-        .add_systems(Update, apply_materials.run_if(resource_changed::<Materials>))
-        .add_observer(|choice: On<Choice<Blending>>, mut materials: ResMut<Materials>| {
-            materials.blending = choice.0;
-        })
+        .add_systems(
+            Update,
+            apply_materials.run_if(resource_changed::<Materials>),
+        )
+        .add_observer(
+            |choice: On<Choice<Blending>>, mut materials: ResMut<Materials>| {
+                materials.blending = choice.0;
+            },
+        )
         .run();
 }
 
@@ -122,7 +127,8 @@ fn setup(
         materials.simple.push(handle);
     }
     for (color, x) in [(BLUE, 0.5), (YELLOW, 1.5)] {
-        let mut material = StandardPointCloudMaterial::from(Color::from(color).with_alpha(materials.alpha));
+        let mut material =
+            StandardPointCloudMaterial::from(Color::from(color).with_alpha(materials.alpha));
         material.alpha_mode = AlphaMode::Blend;
         let handle = std_materials.add(material);
         commands.spawn((

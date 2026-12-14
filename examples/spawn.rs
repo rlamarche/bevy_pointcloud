@@ -137,7 +137,10 @@ fn on_instances(
     }
 }
 
-fn update_count(instances: Query<(), With<PointCloud3d>>, mut texts: Query<&mut Text, With<CountText>>) {
+fn update_count(
+    instances: Query<(), With<PointCloud3d>>,
+    mut texts: Query<&mut Text, With<CountText>>,
+) {
     let value = format!("Instances: {}", instances.iter().len());
     for mut text in &mut texts {
         if text.0 != value {

@@ -153,7 +153,10 @@ fn store_bounds(
     }
 }
 
-fn apply_gradient(gradient: Res<Gradient>, mut materials: ResMut<Assets<SimplePointCloudMaterial>>) {
+fn apply_gradient(
+    gradient: Res<Gradient>,
+    mut materials: ResMut<Assets<SimplePointCloudMaterial>>,
+) {
     let Some((min, max)) = gradient.bounds else {
         return;
     };
@@ -175,14 +178,14 @@ fn apply_gradient(gradient: Res<Gradient>, mut materials: ResMut<Assets<SimplePo
 /// Deep blue (`base_color`) to snow white (`end_color`) through a terrain palette.
 fn terrain_color_stops() -> Vec<ColorStop> {
     [
-        (0.15, Color::srgb(0.0, 0.5, 0.7)),  // shallow water
-        (0.30, Color::srgb(0.2, 0.6, 0.3)),  // lowlands
-        (0.45, Color::srgb(0.4, 0.7, 0.3)),  // hills
-        (0.60, Color::srgb(0.8, 0.8, 0.4)),  // plateau
-        (0.72, Color::srgb(0.6, 0.5, 0.3)),  // mountain base
-        (0.82, Color::srgb(0.4, 0.3, 0.2)),  // high rock
-        (0.90, Color::srgb(0.5, 0.5, 0.5)),  // sub-alpine
-        (0.95, Color::srgb(0.8, 0.8, 0.8)),  // ice limits
+        (0.15, Color::srgb(0.0, 0.5, 0.7)), // shallow water
+        (0.30, Color::srgb(0.2, 0.6, 0.3)), // lowlands
+        (0.45, Color::srgb(0.4, 0.7, 0.3)), // hills
+        (0.60, Color::srgb(0.8, 0.8, 0.4)), // plateau
+        (0.72, Color::srgb(0.6, 0.5, 0.3)), // mountain base
+        (0.82, Color::srgb(0.4, 0.3, 0.2)), // high rock
+        (0.90, Color::srgb(0.5, 0.5, 0.5)), // sub-alpine
+        (0.95, Color::srgb(0.8, 0.8, 0.8)), // ice limits
     ]
     .into_iter()
     .map(|(point, color)| ColorStop { color, point })

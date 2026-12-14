@@ -55,7 +55,9 @@ struct Ground;
 struct Vegetation;
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| DEFAULT_PATH.to_owned());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_PATH.to_owned());
 
     App::new()
         .add_plugins((
@@ -135,7 +137,9 @@ fn setup(
     };
     // A sphere drawn with one cuboid per point, inside a regular cube mesh.
     commands.spawn((
-        PointCloud3d(point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(1.0).mesh().ico(8)?)),
+        PointCloud3d(
+            point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(1.0).mesh().ico(8)?),
+        ),
         PointCloudMaterial3d(materials.add(StandardPointCloudMaterial {
             material: red.clone(),
             weighted_splats: false,
@@ -169,10 +173,12 @@ fn load_copc(
         Classification::LowVegetation.as_u8(),
     ]);
     let filtered = |filter: FilterClassification| -> Result<Handle<PointCloud>> {
-        Ok(point_cloud_server
-            .load_with_settings::<CopcLoader<_>>(FileSource::open(path)?, move |settings| {
+        Ok(point_cloud_server.load_with_settings::<CopcLoader<_>>(
+            FileSource::open(path)?,
+            move |settings| {
                 settings.filter_classification = filter.clone();
-            }))
+            },
+        ))
     };
     let material = |color: Srgba| StandardPointCloudMaterial {
         material: StandardMaterial {
@@ -234,13 +240,7 @@ fn setup_ui(mut commands: Commands) {
                 Overlay::Off,
             )
             --
-            @slider("Point size", 0.1, 4.0, 1.0, 0.1, 1,
-                |change: On<ValueChange<f32>>, mut splats: Query<&mut SplatSettings, Or<(With<Ground>, With<Vegetation>)>>| {
-                    for mut splat in &mut splats {
-                        splat.point_size = change.value;
-                    }
-                }
-            )
+            @point_size_slider::<Or<(With<Ground>, With<Vegetation>)>>(0.1, 4.0, 1.0, 0.1, 1)
             --
             @hint("Ground (red) and vegetation (green) are two clouds loaded from the same file \
                    with a classification filter.")
@@ -259,7 +259,11 @@ fn follow_ground(
     }
 }
 
-fn on_select_ssao(choice: On<Choice<Ssao>>, cameras: Query<Entity, With<Camera3d>>, mut commands: Commands) {
+fn on_select_ssao(
+    choice: On<Choice<Ssao>>,
+    cameras: Query<Entity, With<Camera3d>>,
+    mut commands: Commands,
+) {
     let quality_level = match choice.0 {
         Ssao::Off => None,
         Ssao::Low => Some(ScreenSpaceAmbientOcclusionQualityLevel::Low),
@@ -273,7 +277,9 @@ fn on_select_ssao(choice: On<Choice<Ssao>>, cameras: Query<Entity, With<Camera3d
                 constant_object_thickness: 1000.0,
                 ..default()
             }),
-            None => commands.entity(camera).remove::<ScreenSpaceAmbientOcclusion>(),
+            None => commands
+                .entity(camera)
+                .remove::<ScreenSpaceAmbientOcclusion>(),
         };
     }
 }

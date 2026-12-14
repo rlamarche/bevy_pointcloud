@@ -33,7 +33,6 @@ enum View {
     Side,
 }
 
-
 fn main() {
     App::new()
         .add_plugins((
@@ -80,9 +79,11 @@ fn setup(
         Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
         Visibility::default(),
         children![(
-            PointCloud3d(point_cloud_server.load::<PotreeLoader<_>>(
-                PotreeAssetSource::<FileSource>::from_path("assets/potree/heidentor")?,
-            )),
+            PointCloud3d(
+                point_cloud_server.load::<PotreeLoader<_>>(
+                    PotreeAssetSource::<FileSource>::from_path("assets/potree/heidentor")?,
+                )
+            ),
             // No culling: splats are seen from any side.
             PointCloudMaterial3d(materials.add(SimplePointCloudMaterial {
                 cull_mode: None,
@@ -121,21 +122,9 @@ fn setup_ui(mut commands: Commands) {
                 View::Top,
             )
             --
-            @checkbox("Round splats", false,
-                |change: On<ValueChange<bool>>, mut splats: Query<&mut SplatSettings>| {
-                    for mut splat in &mut splats {
-                        splat.radius = change.value.then_some(0.5);
-                    }
-                }
-            )
+            @round_splats_checkbox::<()>(false)
             --
-            @slider("Point size", 0.2, 4.0, 1.0, 0.1, 1,
-                |change: On<ValueChange<f32>>, mut splats: Query<&mut SplatSettings>| {
-                    for mut splat in &mut splats {
-                        splat.point_size = change.value;
-                    }
-                }
-            )
+            @point_size_slider::<()>(0.2, 4.0, 1.0, 0.1, 1)
         },
     ));
 }

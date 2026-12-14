@@ -25,7 +25,13 @@ impl Plugin for SunPlugin {
         })
         .add_systems(
             Update,
-            (toggle_day_cycle, advance_day_cycle, apply_day_cycle, sync_time_slider).chain(),
+            (
+                toggle_day_cycle.run_if(not(super::ui::is_typing)),
+                advance_day_cycle,
+                apply_day_cycle,
+                sync_time_slider,
+            )
+                .chain(),
         );
     }
 }
@@ -159,6 +165,8 @@ fn sync_time_slider(
     }
     // `SliderValue` is immutable: it is replaced, not mutated.
     for entity in &sliders {
-        commands.entity(entity).insert(SliderValue(day_cycle.progress));
+        commands
+            .entity(entity)
+            .insert(SliderValue(day_cycle.progress));
     }
 }

@@ -55,7 +55,10 @@ fn main() {
         .insert_resource(AnimateUv(true))
         .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
         .add_systems(Startup, (setup, setup_ui))
-        .add_systems(Update, animate_uv.run_if(|animate: Res<AnimateUv>| animate.0))
+        .add_systems(
+            Update,
+            animate_uv.run_if(|animate: Res<AnimateUv>| animate.0),
+        )
         .add_observer(on_select_shape)
         .run();
 }
@@ -117,9 +120,13 @@ fn setup(
         quad: splat_meshes.quad_mesh.clone(),
     };
     let plane = point_cloud_server.load::<PointCloudMeshLoader>(
-        Plane3d::new(Vec3::Z, Vec2::ONE).mesh().subdivisions(49).build(),
+        Plane3d::new(Vec3::Z, Vec2::ONE)
+            .mesh()
+            .subdivisions(49)
+            .build(),
     );
-    let uv_transform = Affine2::from_scale_angle_translation(Vec2::splat(2.0), 0.0, Vec2::splat(-0.5));
+    let uv_transform =
+        Affine2::from_scale_angle_translation(Vec2::splat(2.0), 0.0, Vec2::splat(-0.5));
 
     // Top: no culling, face normal splats, planar UVs.
     commands.spawn((
@@ -213,6 +220,7 @@ fn animate_uv(time: Res<Time>, mut splats: Query<&mut SplatSettings>) {
     let t = time.elapsed_secs() * TAU;
     let scale = Vec2::new(1.0 + (t / 20.0).sin() / 2.0, 1.0 + (t / 40.0).cos() / 2.0);
     for mut splat in &mut splats {
-        splat.uv_transform = Affine2::from_scale_angle_translation(scale, t / 20.0, Vec2::splat(-0.5));
+        splat.uv_transform =
+            Affine2::from_scale_angle_translation(scale, t / 20.0, Vec2::splat(-0.5));
     }
 }

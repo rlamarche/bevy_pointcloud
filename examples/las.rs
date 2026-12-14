@@ -136,13 +136,7 @@ fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
                     SplatOrientation::FaceNormal,
                 )
                 --
-                @slider("Point size", 0.005, 0.1, 0.025, 0.005, 3,
-                    |change: On<ValueChange<f32>>, mut splats: Query<&mut SplatSettings>| {
-                        for mut splat in &mut splats {
-                            splat.point_size = change.value;
-                        }
-                    }
-                )
+                @point_size_slider::<()>(0.005, 0.1, 0.025, 0.005, 3)
             })
             --
             @sun_section(&day_cycle)
@@ -164,7 +158,9 @@ fn on_select_material(
             .remove::<PointCloudMaterial3d<StandardPointCloudMaterial>>()
             .remove::<PointCloudMaterial3d<SimplePointCloudMaterial>>();
         match choice.0 {
-            MaterialKind::Standard => entity.insert(PointCloudMaterial3d(materials.standard.clone())),
+            MaterialKind::Standard => {
+                entity.insert(PointCloudMaterial3d(materials.standard.clone()))
+            }
             MaterialKind::Simple => entity.insert(PointCloudMaterial3d(materials.simple.clone())),
         };
     }

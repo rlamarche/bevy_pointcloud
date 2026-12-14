@@ -33,13 +33,26 @@ camera on loaded clouds, the visible octree node bounds (`B`) and a streaming st
 | `ssao` | Screen-space ambient occlusion, render debug overlays, two clouds split by classification. | `copc`; optional path argument |
 | `potree` | Showcase: Potree streaming with materials, splats, clipping, LOD, sun and statistics. | `potree`; `potree/heidentor` |
 | `potree_orthophoto` | Orthographic top/front/side views with cuboid splats. | `potree`; `potree/heidentor` |
-| `potree_http` | Potree streaming over HTTP range requests. | `potree`, `http_source`; a local HTTP server |
 | `shadow_cascades` | Shadow-only chunk streaming driven by the light cascades (with a `--headless` self-check). | `potree`; `potree/heidentor` |
-| `viewer` | General-purpose viewer: path argument or drag & drop of a file/directory on the window. | `copc` (+ `potree` for Potree directories) |
+| `viewer` | General-purpose viewer and web demo: local paths or `http(s)://` URLs, from the command line, the panel or drag & drop. | `copc` (+ `potree` for Potree octrees) |
 
-The viewer opens `.las`, `.laz`, `.copc.laz` files and Potree 2 directories, given after `--` or
-dropped on the window. Memory budgets can be set from the command line:
+The viewer opens `.las`, `.laz`, `.copc.laz` files and Potree 2 octrees (a directory, or the URL of
+its `metadata.json`). COPC and Potree are streamed with range requests, LAS/LAZ are loaded at once.
+The source is given after `--`, typed in the panel's *Open* field, or (local files) dropped on the
+window. Memory budgets can be set from the command line:
 
 ```bash
 cargo run --example viewer --release --features copc,potree -- path/to/file.copc.laz --gpu-mib 512 --cpu-mib 1024
+cargo run --example viewer --release --features copc,potree -- https://example.com/heidentor/metadata.json
 ```
+
+On Linux, winit only supports file drag & drop on X11: under Wayland the viewer switches to
+XWayland unless `--wayland` is passed.
+
+### Web build
+
+`./build_wasm.sh viewer` builds the viewer for WebGPU into `wasm/` (needs a nightly toolchain,
+`wasm-bindgen` and `wasm-opt`). On the web, the cloud comes from the `?url=` query parameter of the
+page. The page must be cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`, see `wasm/serve.js`) and the data server must allow
+CORS and HTTP range requests.
