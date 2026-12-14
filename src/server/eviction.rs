@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+
 use bevy::{
     asset::{AssetEvent, Assets},
     ecs::{
@@ -5,7 +7,7 @@ use bevy::{
         resource::Resource,
         system::{Commands, Query, Res, ResMut},
     },
-    log::{debug, warn},
+    log::{trace, warn},
     mesh::{Mesh, Mesh3d},
     time::{Real, Time},
 };
@@ -182,7 +184,7 @@ fn is_gpu_evictable(
         upload_priority.weight.0,
         settings,
     );
-    debug!(
+    trace!(
         "GPU {}evictable: candidate (last_seen={}, weight={}) vs upload candidate \
          (last_seen={}, weight={})",
         if evictable { "" } else { "not " },
@@ -230,27 +232,56 @@ pub(crate) fn load_evict_chunk_meshes(
             && let Some(max_frame_size) = settings.max_frame_upload_size
             && uploaded_this_frame.saturating_add(vertex_buffer_size) > max_frame_size
         {
-            debug!(
+            trace!(
                 "Reached per-frame upload budget ({} / {} bytes); deferring remaining chunks.",
-                uploaded_this_frame, max_frame_size
+                uploaded_this_frame,
+                max_frame_size
             );
             break;
         }
 
-        // Evict older or lower-weight chunks until enough global budget is available.
+        // Pick older or lower-weight chunks until they free enough global budget, and only
+        // evict them if they do: evicting some and then aborting the upload would hide
+        // displayed chunks for nothing, and they would come straight back (flicker).
+        let mut victims = Vec::new();
+        let mut freed: usize = 0;
         while point_cloud_server_total_size
             .total_size
+            .saturating_sub(freed)
             .saturating_add(vertex_buffer_size)
             > settings.max_size
         {
-            let Some((evict_key, _)) =
+            let Some((evict_key, eviction_priority)) =
                 gpu_eviction_queue.pop_first_evictable(|_, eviction_priority| {
                     is_gpu_evictable(eviction_priority, &upload_priority, &settings)
                 })
             else {
                 break;
             };
+            if let Some(victim) = point_cloud_chunks.get(evict_key.chunk_id)
+                && victim.mesh_handle.is_some()
+            {
+                freed = freed.saturating_add(victim.vertex_buffer_size);
+            }
+            victims.push((evict_key, eviction_priority));
+        }
 
+        if point_cloud_server_total_size
+            .total_size
+            .saturating_sub(freed)
+            .saturating_add(vertex_buffer_size)
+            > settings.max_size
+        {
+            for (evict_key, eviction_priority) in victims {
+                gpu_eviction_queue
+                    .eviction_queue
+                    .push(evict_key, Reverse(eviction_priority));
+            }
+            trace!("Not enough memory to load more chunks.");
+            break;
+        }
+
+        for (evict_key, _) in victims {
             let Some(mut deallocating_chunk) = point_cloud_chunks.get_mut(evict_key.chunk_id)
             else {
                 warn!("Deallocating chunk is missing");
@@ -261,17 +292,8 @@ pub(crate) fn load_evict_chunk_meshes(
                 point_cloud_server_total_size.total_size = point_cloud_server_total_size
                     .total_size
                     .saturating_sub(deallocating_chunk.vertex_buffer_size);
-                debug!("Deallocated chunk {:?}", evict_key.id);
+                trace!("Deallocated chunk {:?}", evict_key.id);
             }
-        }
-
-        if point_cloud_server_total_size
-            .total_size
-            .saturating_add(vertex_buffer_size)
-            > settings.max_size
-        {
-            debug!("Not enough memory to load more chunks.");
-            break;
         }
 
         let Some(mut chunk) = point_cloud_chunks.get_mut(key.chunk_id) else {
@@ -300,7 +322,7 @@ pub(crate) fn load_evict_chunk_meshes(
             .saturating_add(vertex_buffer_size);
         uploaded_this_frame = uploaded_this_frame.saturating_add(vertex_buffer_size);
 
-        debug!("Allocated chunk {:?}", key.id);
+        trace!("Allocated chunk {:?}", key.id);
 
         if chunk.depth() == 0
             && let Some(point_cloud_entities) = point_cloud_instances.get(&key.id)
@@ -325,8 +347,10 @@ pub(crate) fn load_evict_chunk_meshes(
 /// entity can never cascade through `ChildrenChunks`' `linked_spawn` into a still-loaded
 /// descendant).
 ///
-/// A GPU-resident chunk is eligible (dropping it frees both budgets): GPU eviction only runs for a
-/// pending upload, and none can be pending while the CPU budget blocks every decode.
+/// A GPU-resident chunk is eligible (dropping it frees both budgets), since GPU eviction only runs
+/// for a pending upload and none can be pending while the CPU budget blocks every decode. But
+/// only once stale: a fresh one is on screen, and evicting it for a pending load would get it
+/// re-requested and reloaded straight away, flickering while the camera moves.
 fn is_cpu_evictable(
     key: &PointCloudChunkKey,
     eviction_priority: &NodeEvictionPriority,
@@ -337,33 +361,37 @@ fn is_cpu_evictable(
     point_clouds: &Assets<PointCloud>,
     gpu_upload_queue: &GpuUploadQueue,
 ) -> bool {
-    // No pending load uses -infinity as the reference weight, so only the staleness branch of
-    // `is_clearly_worse` can fire.
-    let evictable = is_clearly_worse(
-        eviction_priority.last_seen_elapsed,
-        eviction_priority.weight.0,
-        now_elapsed,
-        pending_load_weight.map_or(f32::NEG_INFINITY, |w| w.0),
-        settings,
-    );
-
-    if !evictable {
-        debug!(
-            "CPU not evictable: candidate (last_seen={}, weight={}) vs now={} and pending load \
-             weight={:?}",
-            eviction_priority.last_seen_elapsed,
-            eviction_priority.weight,
-            now_elapsed,
-            pending_load_weight
-        );
-        return false;
-    }
-
     let Some(chunk) = point_cloud_chunks.get(key.chunk_id) else {
         return false;
     };
 
     if chunk.mesh.is_none() || chunk.depth() == 0 {
+        return false;
+    }
+
+    // A -infinity reference weight leaves only the staleness branch of `is_clearly_worse`.
+    let reference_weight = match pending_load_weight {
+        Some(weight) if chunk.mesh_handle.is_none() => weight.0,
+        _ => f32::NEG_INFINITY,
+    };
+    let evictable = is_clearly_worse(
+        eviction_priority.last_seen_elapsed,
+        eviction_priority.weight.0,
+        now_elapsed,
+        reference_weight,
+        settings,
+    );
+
+    if !evictable {
+        trace!(
+            "CPU not evictable: candidate (last_seen={}, weight={}, gpu_resident={}) vs now={} \
+             and pending load weight={:?}",
+            eviction_priority.last_seen_elapsed,
+            eviction_priority.weight,
+            chunk.mesh_handle.is_some(),
+            now_elapsed,
+            pending_load_weight
+        );
         return false;
     }
 
@@ -426,7 +454,7 @@ pub(crate) fn evict_cpu_chunks(
                 &gpu_upload_queue,
             )
         }) else {
-            debug!("CPU memory budget still exceeded, but no chunk is currently evictable.");
+            trace!("CPU memory budget still exceeded, but no chunk is currently evictable.");
             break;
         };
 
@@ -471,6 +499,6 @@ pub(crate) fn evict_cpu_chunks(
                 .saturating_sub(freed);
         }
 
-        debug!("CPU-evicted chunk {:?}", key.id);
+        trace!("CPU-evicted chunk {:?}", key.id);
     }
 }

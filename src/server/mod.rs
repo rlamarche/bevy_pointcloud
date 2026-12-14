@@ -113,7 +113,7 @@ pub struct PointCloudServerSettings {
     pub max_frame_upload_size: Option<usize>,
     pub max_concurrent_hierarchy_load_task: usize,
     pub max_concurrent_chunks_load_task: usize,
-    /// Minimum relative margin (e.g. `0.1` = 10%) a GPU-resident chunk's screen-space weight must
+    /// Minimum relative margin (e.g. `0.25` = 25%) a GPU-resident chunk's screen-space weight must
     /// be *below* an upload candidate's weight before it is evicted to make room for it. Without
     /// this margin, two chunks with near-identical weight (e.g. settling camera damping, or a
     /// per-frame visibility budget boundary) can repeatedly swap which one is evicted, causing
@@ -134,7 +134,7 @@ impl Default for PointCloudServerSettings {
             max_frame_upload_size: None,
             max_concurrent_hierarchy_load_task: 4,
             max_concurrent_chunks_load_task: 8,
-            eviction_weight_margin: 0.1,
+            eviction_weight_margin: 0.25,
             eviction_grace_period_ms: 250,
         }
     }
