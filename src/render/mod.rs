@@ -189,7 +189,7 @@ impl Plugin for RenderPointCloudPlugin {
                         .in_set(PointCloudExtractionSystems::ExtractPointClouds), //.after(extract_meshes_for_cpu_building),
                     extract_lights_visible_point_cloud_chunks
                         .in_set(PointCloudExtractionSystems::ExtractPointClouds)
-                        .before(extract_lights),
+                        .after(extract_lights),
                     update_render_octree_index
                         .in_set(PointCloudExtractionSystems::ExtractVisiblePointCloudChunks)
                         .after(extract_cameras),

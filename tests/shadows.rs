@@ -76,6 +76,29 @@ fn triangle_point_cloud(world: &mut World) -> Handle<PointCloud> {
 struct Sun;
 
 fn setup_scene(world: &mut World) {
+    setup_scene_without_sun(world);
+    spawn_sun(world);
+}
+
+fn spawn_sun(world: &mut World) {
+    world.spawn((
+        Sun,
+        DirectionalLight {
+            illuminance: 1000.0,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        CascadeShadowConfigBuilder {
+            num_cascades: 1,
+            maximum_distance: 20.0,
+            ..default()
+        }
+        .build(),
+        Transform::from_xyz(-1.0, 1.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+
+fn setup_scene_without_sun(world: &mut World) {
     let target = world.resource::<TestRenderTarget>().render_target();
 
     let plane = world
@@ -115,22 +138,6 @@ fn setup_scene(world: &mut World) {
             orientation: SplatOrientation::FaceNormal,
             ..default()
         },
-    ));
-
-    world.spawn((
-        Sun,
-        DirectionalLight {
-            illuminance: 1000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        CascadeShadowConfigBuilder {
-            num_cascades: 1,
-            maximum_distance: 20.0,
-            ..default()
-        }
-        .build(),
-        Transform::from_xyz(-1.0, 1.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     world.insert_resource(GlobalAmbientLight {
@@ -219,12 +226,6 @@ fn moved_light_casts_point_cloud_shadow() {
     assert_shadow(&image, "shadows_moved_light");
 }
 
-/// A light that never changes after startup must cast point cloud shadows too.
-///
-/// Regression guard (roadmap B1): `extract_lights_visible_point_cloud_chunks` skips a light whose
-/// Bevy shadow components don't exist yet on the first frame, and only retries `Changed` lights.
-/// It works today because `CascadesVisiblePointCloudEntities` is mutated every frame; making that
-/// change detection precise would bring the bug back.
 /// Roadmap B1: on the first frame where the point cloud is drawn, its shadow must be drawn too,
 /// so an app can render a single frame and exit (e.g. an orthophoto with shadows). Every frame is
 /// captured; the control cube tells whether Bevy itself has its shadow on that frame.
@@ -260,6 +261,7 @@ fn first_frame_has_point_cloud_shadow() {
     );
 }
 
+/// A light that never changes after startup must cast point cloud shadows too.
 #[test]
 fn static_light_casts_point_cloud_shadow() {
     let mut app = new_app();
@@ -268,4 +270,53 @@ fn static_light_casts_point_cloud_shadow() {
 
     let image = app.capture();
     assert_shadow(&image, "shadows_static_light");
+}
+
+/// Roadmap B1: the point cloud is loaded and drawn, then a light is spawned. On the first frame lit
+/// by that light, the point cloud shadow must be there, like the control cube's.
+///
+/// It used to come one frame late: Bevy creates the light's shadow visible entity lists on its
+/// first extraction, and `extract_lights_visible_point_cloud_chunks` ran before and skipped it.
+#[test]
+fn light_spawned_after_the_cloud_shadows_on_its_first_frame() {
+    let mut app = HeadlessRender::new(UVec2::splat(SIZE), |app| {
+        app.add_plugins(PointCloudPlugin::default())
+            .add_systems(Startup, setup_scene_without_sun);
+    });
+    // No light and no ambient light: only the unlit cloud is visible.
+    app.capture_when(60, cloud_drawn);
+    app.run_frames(5);
+
+    spawn_sun(app.world_mut());
+    let frames = app.capture_frames(10);
+    let summary: Vec<String> = frames
+        .iter()
+        .map(|(frame, image)| {
+            format!(
+                "frame {frame}: plane lum {:.2} / cloud {} / cloud shadow {} / cube shadow {}",
+                luminance_at(image, LIT),
+                cloud_drawn(image),
+                in_shadow(image, centroid() + Vec2::X),
+                in_shadow(image, CUBE_SHADOW),
+            )
+        })
+        .collect();
+    println!("{}", summary.join("\n"));
+    let (frame, image) = frames
+        .iter()
+        .find(|(_, image)| luminance_at(image, LIT) > 0.05)
+        .unwrap_or_else(|| panic!("the light never lit the plane:\n{}", summary.join("\n")));
+    let path = save(image, "shadows_light_spawned_late");
+    assert!(
+        in_shadow(image, CUBE_SHADOW),
+        "control: frame {frame} is lit but the cube has no shadow:\n{}",
+        summary.join("\n")
+    );
+    assert!(
+        in_shadow(image, centroid() + Vec2::X),
+        "frame {frame} is the first lit by the new light, the cube has its shadow but not the \
+         point cloud (see {}):\n{}",
+        path.display(),
+        summary.join("\n")
+    );
 }

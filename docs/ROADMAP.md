@@ -150,13 +150,14 @@ Needs a GPU runner, so make it an opt-in CI job.
 ## Phase 2 — Correctness fixes
 
 ### B1 · Directional light extraction misses the first frame — P0 · 0.1
-> **Status: not reproduced** (flat clouds). `tests/shadows.rs::first_frame_has_point_cloud_shadow`
-> captures every frame: frame 1 is black for everything (Bevy meshes included), and from frame 2
-> on the point cloud is always drawn with its shadow. Still to check with a server-loaded octree
-> cloud. Why the static light works: `clear_all()` (`visibility/light.rs:133`) mutates
-> `CascadesVisiblePointCloudEntities` every frame, so the `Changed` filter is always true and the
-> skipped light is retried. The test is kept as a regression guard; apply the fix below only if that
-> change detection is made precise.
+> **Status: fixed.** At app startup it doesn't show (frame 1 is black for everything, Bevy meshes
+> included), but it does when a light is **spawned after the cloud is drawn**:
+> `tests/shadows.rs::light_spawned_after_the_cloud_shadows_on_its_first_frame` saw the cube's shadow
+> on the light's first frame and the cloud's one frame later. Fix: the system now runs **after**
+> `extract_lights` and writes through an entity command, applied after Bevy's reinsertion of the
+> components, so they exist from the light's first frame on; no skipped-lights set needed. (Static
+> lights kept working only because `clear_all()` mutates `CascadesVisiblePointCloudEntities` every
+> frame, so the `Changed` filter is always true.)
 
 - **Problem.** `extract_lights_visible_point_cloud_chunks` (`src/render/extract.rs:276`) filters on
   `Changed<…>`. When `RenderShadowMapVisibleEntities` does not exist yet on the render light (Bevy's
