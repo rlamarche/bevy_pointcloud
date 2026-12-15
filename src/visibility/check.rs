@@ -25,7 +25,7 @@ use bevy::{
         query::With,
         system::{Local, Query, Res, ResMut},
     },
-    log::{info, warn},
+    log::{debug, warn},
     math::{UVec2, Vec3A},
     platform::{collections::HashSet, time::Instant},
     time::{Real, Time},
@@ -558,7 +558,7 @@ pub fn set_visible_point_cloud_chunk_visibility(
 
         // Iterate through each visible flat point cloud instance for this view
         for (&chunk_entity, _) in &visible_point_cloud_flat_entities.entities {
-            info!(
+            debug!(
                 "Adding flat chunk to visible chunk list: {:?}",
                 chunk_entity
             );
