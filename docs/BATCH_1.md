@@ -17,7 +17,7 @@ the commit message (`fix(B1): …`).
 | B9 | done: 2 leaks fixed; the 3rd case (stale `ViewPointCloudBindGroups`) proven not to be a bug | `tests/leaks.rs` (21 → 1 entries after 20 cycles; replacement drawn; GPU state freed) | `67800f7` + next |
 | B10a | done | `tests/multipass.rs` (x-ray without multipass panicked) | `7f3a7a9` |
 | — | **new bug fixed**: under a tight GPU budget the cloud vanished up close (root GPU-evicted for a child) | `tests/streaming.rs` (2 and 4 MiB) | `c34d206` |
-| B4a | done except `load_colors` (L1) | unit tests in `loader/las.rs` (normals at 12 extra bytes, alpha of colorless points) | `04a5678` |
+| B4a | done, `load_colors` included | unit tests in `loader/las.rs` (normals at 12 extra bytes, alpha of colorless points, `load_colors`) | `04a5678` + next |
 | F3a | done | clippy `-D warnings` on all targets | `237341f` |
 | C1a | done | builds, clippy, tests; `viewer`, `ssao`, `shadow_cascades`, `transparency` start without errors | `0ed9805` |
 | F2 | workflow written, every command passes locally; **not run on GitHub yet** | — | `4667881` |
