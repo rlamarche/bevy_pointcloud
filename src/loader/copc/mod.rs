@@ -235,7 +235,7 @@ impl<S: ByteSource> OctreeLoader for CopcLoader<S> {
         // assume normals are stored in extra bytes in f32 format
         // TODO: add an option to load normals from double ?
         let has_normals = self.settings.load_normals
-            && header.point_format().extra_bytes > 3 * size_of::<f32>() as u16;
+            && header.point_format().extra_bytes >= 3 * size_of::<f32>() as u16;
 
         // let spacing = reader.copc_info().spacing;
         let aabb = node.key.bounds(&reader.copc_info().root_bounds());
@@ -325,7 +325,7 @@ impl<S: ByteSource> OctreeLoader for CopcLoader<S> {
                 }
             }
             if let Some(normals) = maybe_normals.as_mut() {
-                if point.extra_bytes.len() > size_of::<f32>() * 3 {
+                if point.extra_bytes.len() >= size_of::<f32>() * 3 {
                     normals.push(*bytemuck::from_bytes(
                         &point.extra_bytes[0..size_of::<f32>() * 3],
                     ));
