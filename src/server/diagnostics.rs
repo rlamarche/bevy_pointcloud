@@ -9,9 +9,10 @@ use bevy::{
 };
 
 use super::{
-    GpuUploadQueue, PointCloudCpuServerTotalSize, PointCloudLoadTasks, PointCloudServerSettings,
+    GpuUploadQueue, PointCloudCpuServerTotalSize, PointCloudServerSettings,
     PointCloudServerTotalSize,
 };
+use crate::PointCloudLoadTasks;
 
 /// Publishes the residency and streaming state of the point cloud server as diagnostics.
 ///

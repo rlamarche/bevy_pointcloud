@@ -6,6 +6,7 @@ mod file;
 mod http;
 
 use bevy::tasks::{BoxedFuture, ConditionalSendFuture};
+#[cfg(feature = "file_source")]
 pub use file::*;
 #[cfg(feature = "http_source")]
 pub use http::*;

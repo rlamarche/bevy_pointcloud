@@ -26,7 +26,7 @@ pub use filter::*;
 pub use light::*;
 use stack::*;
 
-use crate::{PointCloud3d, PointCloudChunk3d, PointCloudServerSystems};
+use crate::{PointCloud3d, PointCloudChunk3d, PointCloudLoadTasks, PointCloudServerSystems};
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, SystemSet)]
 pub enum PointCloudVisibilitySystems {
@@ -60,6 +60,9 @@ impl Plugin for PointCloudVisiblityPlugin {
                 .with_suffix(" points")
                 .with_max_history_length(DEFAULT_MAX_HISTORY_LENGTH),
         );
+
+        // Filled by the visibility passes; consumed by the server when the `server` feature is on.
+        app.init_resource::<PointCloudLoadTasks>();
 
         app.register_required_components::<PointCloud3d, Visibility>()
             .register_required_components::<PointCloud3d, VisibilityClass>()
