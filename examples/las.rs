@@ -48,7 +48,7 @@ fn main() {
         .add_observer(
             |choice: On<Choice<SplatOrientation>>, mut splats: Query<&mut SplatSettings>| {
                 for mut splat in &mut splats {
-                    splat.orientation = choice.0.clone();
+                    splat.orientation = choice.0;
                 }
             },
         )

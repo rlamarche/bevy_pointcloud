@@ -388,6 +388,6 @@ fn on_select_orientation(
     mut splats: Query<&mut SplatSettings, With<MyPointCloud>>,
 ) {
     for mut splat in &mut splats {
-        splat.orientation = choice.0.clone();
+        splat.orientation = choice.0;
     }
 }

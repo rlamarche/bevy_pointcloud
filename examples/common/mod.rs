@@ -38,7 +38,7 @@ impl Plugin for ExamplePlugin {
 }
 
 /// Everything an example usually needs.
-#[allow(unused_imports, reason = "each example only uses a subset")]
+#[expect(unused_imports, reason = "each example only uses a subset")]
 pub mod prelude {
     pub use super::{
         controls::{

@@ -14,7 +14,7 @@
 //! to the Heidentor of the online demo.
 //!
 //! Linux: winit only supports file drag & drop on X11, so under a Wayland session the viewer runs
-//! through XWayland unless `--wayland` is given (native Wayland, no drag & drop).
+//! through `XWayland` unless `--wayland` is given (native Wayland, no drag & drop).
 //!
 //! The panel also controls the material (unlit or PBR, X-Ray), the sun and its shadows, and a
 //! ground plane whose height is relative to the cloud bounds.
@@ -171,8 +171,8 @@ fn web_source() -> Option<Source> {
 }
 
 /// winit (0.30) implements file drag & drop on X11 but not on Wayland: when both are available,
-/// hide the Wayland display so that winit falls back to XWayland.
-#[allow(unsafe_code, reason = "`remove_var` before any other thread exists")]
+/// hide the Wayland display so that winit falls back to `XWayland`.
+#[expect(unsafe_code, reason = "`remove_var` before any other thread exists")]
 fn prefer_x11_for_drag_and_drop() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_some() {
