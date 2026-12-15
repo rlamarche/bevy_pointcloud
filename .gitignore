@@ -30,3 +30,6 @@ Cargo.lock
 
 # WESL
 /wesl.toml
+
+# Local experiments (not part of the crate)
+/scratch

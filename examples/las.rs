@@ -1,26 +1,57 @@
-#![expect(missing_docs, reason = "Not all docs are written yet.")]
-use std::{borrow::Cow, f32::consts::PI};
+//! Loading a LAS/COPC file with normals through the asset server, lit by a directional light
+//! and casting shadows on a ground plane.
+//!
+//! Run with: `cargo run --example las`
+//! (needs `assets/pointclouds/lion_takanawa_normals_curvature.copc.laz`)
+//!
+//! Controls: orbit (left), pan (right), zoom (wheel), `Space`: animate the sun, `H`: hide the
+//! panel.
 
-use bevy::{
-    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
-    color::palettes::css::{BLUE, GREEN, RED},
-    dev_tools::diagnostics_overlay::{DiagnosticsOverlay, DiagnosticsOverlayPlugin},
-    diagnostic::{EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin},
-    prelude::*,
-};
+#![recursion_limit = "256"]
+
+mod common;
+
+use bevy::prelude::*;
+use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_pointcloud::{las::LasLoaderSettings, prelude::*};
+
+use crate::common::prelude::*;
+
+/// Materials the cloud can be rendered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MaterialKind {
+    /// Lit by Bevy's PBR lights, uses the normals.
+    Standard,
+    /// Unlit, file colors.
+    Simple,
+}
+
+#[derive(Resource)]
+struct Materials {
+    standard: Handle<StandardPointCloudMaterial>,
+    simple: Handle<SimplePointCloudMaterial>,
+}
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
         .add_plugins((
-            DiagnosticsOverlayPlugin,
-            FrameTimeDiagnosticsPlugin::default(),
-            EntityCountDiagnosticsPlugin::default(),
+            DefaultPlugins,
+            PanOrbitCameraPlugin,
+            PointCloudPlugin::default(),
+            ExamplePlugin,
+            SunPlugin { active: false },
         ))
-        .add_plugins(FreeCameraPlugin)
-        .add_plugins(PointCloudPlugin::default())
-        .add_systems(Startup, setup)
+        .add_choice::<MaterialKind>()
+        .add_choice::<SplatOrientation>()
+        .add_systems(Startup, (setup, setup_ui))
+        .add_observer(on_select_material)
+        .add_observer(
+            |choice: On<Choice<SplatOrientation>>, mut splats: Query<&mut SplatSettings>| {
+                for mut splat in &mut splats {
+                    splat.orientation = choice.0.clone();
+                }
+            },
+        )
         .run();
 }
 
@@ -28,102 +59,109 @@ fn setup(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut standard_materials: ResMut<Assets<StandardMaterial>>,
     mut materials: ResMut<Assets<StandardPointCloudMaterial>>,
     mut simple_materials: ResMut<Assets<SimplePointCloudMaterial>>,
-    mut standard_materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    commands.spawn(DiagnosticsOverlay {
-        title: Cow::Owned("Statistics".to_owned()),
-        items: vec![
-            FrameTimeDiagnosticsPlugin::FPS.into(),
-            FrameTimeDiagnosticsPlugin::FRAME_TIME.into(),
-            EntityCountDiagnosticsPlugin::ENTITY_COUNT.into(),
-        ],
-    });
-
     let point_cloud = asset_server
         .load_builder()
-        .with_settings::<LasLoaderSettings>(|s| {
-            s.load_normals = true;
-        })
-        .load::<PointCloud>(
-            // "pointclouds/lion_takanawa.copc.laz"
-            "pointclouds/lion_takanawa_normals_curvature.copc.laz",
-        );
-    let material = materials.add(StandardPointCloudMaterial::default());
-    let simple_material = simple_materials.add(SimplePointCloudMaterial::default());
+        .with_settings::<LasLoaderSettings>(|settings| settings.load_normals = true)
+        .load::<PointCloud>("pointclouds/lion_takanawa_normals_curvature.copc.laz");
+
+    let standard = materials.add(StandardPointCloudMaterial::default());
+    commands.insert_resource(Materials {
+        standard: standard.clone(),
+        simple: simple_materials.add(SimplePointCloudMaterial::default()),
+    });
 
     commands.spawn((
         PointCloud3d(point_cloud),
-        PointCloudMaterial3d(material),
+        PointCloudMaterial3d(standard),
         SplatSettings {
             point_size_mode: PointSizeMode::LocalSpace,
             point_size: 0.025,
             radius: Some(0.5),
-            // splat: Some(meshes.add(Cuboid::new(0.5, 0.5, 0.5))),
             orientation: SplatOrientation::FaceNormal,
-            default_normal: Vec3::new(0.0, 0.0, 1.0),
+            default_normal: Vec3::Z,
             ..default()
         },
-        Transform::from_rotation(Quat::from_axis_angle(Vec3::X, -std::f32::consts::FRAC_PI_2)),
+        // LAS data is Z-up.
+        Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+        FrameOnLoad::default(),
     ));
 
-    // --- GROUND PLANE FOR SHADOW RECEPTION ---
+    // Ground plane receiving the shadows.
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(150.0, 150.0))),
         MeshMaterial3d(standard_materials.add(StandardMaterial {
-            base_color: Color::WHITE,
             perceptual_roughness: 0.8,
             ..default()
         })),
         Transform::from_xyz(0.0, -2.5, 0.0),
     ));
 
-    // Camera
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
-        FreeCamera::default(),
+        PanOrbitCamera::default(),
     ));
 
     commands.spawn((
         DirectionalLight {
-            color: Color::WHITE,
-            illuminance: light_consts::lux::AMBIENT_DAYLIGHT, // ~10,000 lux
+            illuminance: light_consts::lux::AMBIENT_DAYLIGHT,
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_rotation(Quat::from_rotation_x(-PI / 4.0)),
+        Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_4)),
     ));
+}
 
-    //     commands.spawn((
-    //         DirectionalLight {
-    //             color: RED.into(),
-    //             illuminance: light_consts::lux::OVERCAST_DAY,
-    //             shadow_maps_enabled: true,
-    //             ..default()
-    //         },
-    //         Transform::from_xyz(10.0, 10.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
-    //     ));
-    //
-    //     commands.spawn((
-    //         DirectionalLight {
-    //             color: GREEN.into(),
-    //             illuminance: light_consts::lux::OVERCAST_DAY,
-    //             shadow_maps_enabled: true,
-    //             ..default()
-    //         },
-    //         Transform::from_xyz(0.0, 10.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
-    //         PointCloudViewSettings::default(),
-    //     ));
-    //
-    //     commands.spawn((
-    //         DirectionalLight {
-    //             color: BLUE.into(),
-    //             illuminance: light_consts::lux::OVERCAST_DAY,
-    //             shadow_maps_enabled: true,
-    //             ..default()
-    //         },
-    //         Transform::from_xyz(10.0, 10.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
-    //     ));
+fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
+    commands.spawn_scene(panel(
+        "LAS",
+        bsn_list! {
+            @section("Rendering", true, bsn_list! {
+                @choice(
+                    "Material",
+                    vec![("Lit", MaterialKind::Standard), ("Unlit", MaterialKind::Simple)],
+                    MaterialKind::Standard,
+                )
+                --
+                @choice(
+                    "Orientation",
+                    vec![
+                        ("Face normal", SplatOrientation::FaceNormal),
+                        ("Billboard", SplatOrientation::Billboard),
+                    ],
+                    SplatOrientation::FaceNormal,
+                )
+                --
+                @point_size_slider::<()>(0.005, 0.1, 0.025, 0.005, 3)
+            })
+            --
+            @sun_section(&day_cycle)
+            --
+            @hint("Space: animate the sun · H: hide panel")
+        },
+    ));
+}
+
+fn on_select_material(
+    choice: On<Choice<MaterialKind>>,
+    materials: Res<Materials>,
+    clouds: Query<Entity, With<PointCloud3d>>,
+    mut commands: Commands,
+) {
+    for entity in &clouds {
+        let mut entity = commands.entity(entity);
+        entity
+            .remove::<PointCloudMaterial3d<StandardPointCloudMaterial>>()
+            .remove::<PointCloudMaterial3d<SimplePointCloudMaterial>>();
+        match choice.0 {
+            MaterialKind::Standard => {
+                entity.insert(PointCloudMaterial3d(materials.standard.clone()))
+            }
+            MaterialKind::Simple => entity.insert(PointCloudMaterial3d(materials.simple.clone())),
+        };
+    }
 }

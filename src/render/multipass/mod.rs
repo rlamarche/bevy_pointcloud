@@ -1088,7 +1088,7 @@ pub struct SetMultipassPointCloudBindGroup<const I: usize, M: PointCloudMaterial
 impl<P: PhaseItem, const I: usize, M: PointCloudMaterial, const PASS: usize> RenderCommand<P>
     for SetMultipassPointCloudBindGroup<I, M, PASS>
 {
-    type Param = SRes<RenderPointCloudChunkInstances>;
+    type Param = (SRes<RenderPointCloudChunkInstances>, SRes<RenderDevice>);
     type ViewQuery = Read<ViewPointCloudPassBindGroups<M, PASS>>;
     type ItemQuery = ();
 
@@ -1096,7 +1096,7 @@ impl<P: PhaseItem, const I: usize, M: PointCloudMaterial, const PASS: usize> Ren
         item: &P,
         view_point_cloud_bind_groups: ROQueryItem<'w, '_, Self::ViewQuery>,
         _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
-        render_point_cloud_chunk_instances: SystemParamItem<'w, '_, Self::Param>,
+        (render_point_cloud_chunk_instances, render_device): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let Some(chunk_instance) = render_point_cloud_chunk_instances.get(&item.entity()) else {
@@ -1115,7 +1115,11 @@ impl<P: PhaseItem, const I: usize, M: PointCloudMaterial, const PASS: usize> Ren
             return RenderCommandResult::Skip;
         };
 
-        pass.set_bind_group(I, bind_group, &[]);
+        pass.set_bind_group(
+            I,
+            bind_group,
+            crate::render::point_cloud::point_cloud_bind_group_offsets(&render_device),
+        );
         RenderCommandResult::Success
     }
 }

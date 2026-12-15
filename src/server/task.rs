@@ -51,6 +51,21 @@ pub enum TaskId {
 }
 
 impl PointCloudLoadTasks {
+    /// Number of hierarchy loads currently running.
+    pub fn hierarchy_loads_in_flight(&self) -> usize {
+        self.hierarchy_in_flight.len()
+    }
+
+    /// Number of chunk loads currently running.
+    pub fn chunk_loads_in_flight(&self) -> usize {
+        self.chunk_in_flight.len()
+    }
+
+    /// Number of chunk loads requested this frame and not started yet.
+    pub fn pending_chunk_loads(&self) -> usize {
+        self.chunk_heap.len()
+    }
+
     /// Clear all pending load tasks, must be called every time the visibility check is done.
     /// Why we clear at every visibility check ? Because when the camera moves, node's loading priority change.
     /// And if a node is out of sight, it must be removed from this queue.

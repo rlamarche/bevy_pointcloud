@@ -99,7 +99,9 @@ fn fragment(in: FullscreenVertexOutput) -> FragmentOutput {
             let res = response(edl_depth, in.uv);
             let shade = exp(-res * 300.0 * view_settings.edl_strength);
 
-            output.color = output.color * shade;
+            // Only darken the color: the pixel stays opaque (scaling alpha would make edges
+            // see-through, e.g. showing the page behind a WebGL2 canvas).
+            output.color = vec4<f32>(output.color.rgb * shade, output.color.a);
         }
     }
 

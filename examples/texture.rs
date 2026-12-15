@@ -1,88 +1,100 @@
-#![expect(missing_docs, reason = "Not all docs are written yet.")]
+//! Textured splats: the UV mapping modes on spheres, planes and a LAS/COPC point cloud, with an
+//! animated UV transform.
+//!
+//! Run with: `cargo run --example texture` (needs `assets/pointclouds/lion_takanawa.copc.laz`)
+//!
+//! Controls: orbit (left), pan (right), zoom (wheel), `H`: hide the panel.
 
-use std::f32::consts::TAU;
+#![recursion_limit = "256"]
+
+mod common;
+
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::{
-    camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
-    color::palettes::css::GREEN,
-    dev_tools::fps_overlay::{FpsOverlayConfig, FpsOverlayPlugin, FrameTimeGraphConfig},
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     math::Affine2,
     prelude::*,
-    render::render_resource::Face,
 };
+use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bevy_pointcloud::prelude::*;
 
-// --- RESOURCES AND STRUCTURE ---
+use crate::common::prelude::*;
 
+/// UV animation parameters.
+#[derive(Resource)]
+struct UvAnimation {
+    enabled: bool,
+    scale: f32,
+}
+
+/// Point clouds affected by the UV mapping choice (the spheres keep their own mapping).
 #[derive(Component)]
-struct MyPlan;
-
-// --- MAIN FUNCTION ---
+struct Mappable;
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
-        .add_plugins(FpsOverlayPlugin {
-            config: FpsOverlayConfig {
-                text_config: TextFont {
-                    font_size: FontSize::Px(42.0),
-                    font: default(),
-                    font_smoothing: FontSmoothing::default(),
-                    ..default()
-                },
-                text_color: GREEN.into(),
-                refresh_interval: core::time::Duration::from_millis(100),
-                enabled: true,
-                frame_time_graph_config: FrameTimeGraphConfig {
-                    enabled: true,
-                    min_fps: 30.0,
-                    target_fps: 144.0,
-                },
-            },
+        .add_plugins((
+            DefaultPlugins,
+            PanOrbitCameraPlugin,
+            PointCloudPlugin::default(),
+            ExamplePlugin,
+        ))
+        .add_choice::<UVMapping>()
+        .insert_resource(UvAnimation {
+            enabled: true,
+            scale: 2.0,
         })
-        .add_plugins(FreeCameraPlugin)
-        .add_plugins(PointCloudPlugin::default())
-        // Global shadow map resolution configuration (High Quality)
         .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
-        // Startup Systems
-        .add_systems(Startup, (setup, load_point_cloud))
-        // Update Systems
-        .add_systems(Update, update_material)
+        .add_systems(Startup, (setup, setup_ui))
+        .add_systems(Update, animate_uv)
+        .add_observer(
+            |choice: On<Choice<UVMapping>>,
+             mut splats: Query<&mut SplatSettings, With<Mappable>>| {
+                for mut splat in &mut splats {
+                    splat.uv_mapping = choice.0;
+                }
+            },
+        )
         .run();
 }
 
-// --- STARTUP SYSTEMS ---
-
-fn setup(mut commands: Commands) {
-    // Basic 3D camera setup looking towards the origin
+fn setup(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut materials: ResMut<Assets<SimplePointCloudMaterial>>,
+    point_cloud_server: Res<PointCloudServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut standard_materials: ResMut<Assets<StandardMaterial>>,
+) -> Result {
     commands.spawn((
         Camera3d::default(),
-        Transform::from_xyz(2.0, 5.0, 15.0).looking_at(Vec3::ZERO, Vec3::Y),
-        FreeCamera::default(),
+        Transform::from_xyz(12.0, 5.0, 12.0).looking_at(Vec3::new(0.0, 2.0, 0.0), Vec3::Y),
+        PanOrbitCamera {
+            focus: Vec3::new(0.0, 2.0, 0.0),
+            ..default()
+        },
     ));
-
-    // Fixed directional light configured for sharp, high-quality shadows
     commands.spawn((
         DirectionalLight {
-            color: Color::WHITE,
             illuminance: light_consts::lux::OVERCAST_DAY,
             shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(10.0, 20.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-}
+    // Ground plane receiving the shadows.
+    commands.spawn((
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(150.0, 150.0))),
+        MeshMaterial3d(standard_materials.add(StandardMaterial {
+            perceptual_roughness: 0.8,
+            ..default()
+        })),
+        Transform::from_xyz(0.0, -2.5, 0.0),
+    ));
 
-fn load_point_cloud(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    mut point_cloud_materials: ResMut<Assets<SimplePointCloudMaterial>>,
-    point_cloud_server: Res<PointCloudServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut standard_materials: ResMut<Assets<StandardMaterial>>,
-) -> Result {
-    let texture_handle = asset_server
+    // A repeating texture, so that UV transforms can tile it.
+    let texture = asset_server
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {
             settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -92,238 +104,163 @@ fn load_point_cloud(
             });
         })
         .load("branding/bevy_icon.png");
-
-    let sphere_mesh = Sphere::new(0.5).mesh().ico(4)?;
-    let point_cloud_sphere = point_cloud_server.load::<PointCloudMeshLoader>(sphere_mesh);
-
-    // --- Spawn Various Point Cloud Configurations (Centered Zone) ---
-
-    // 1. Screen Pixels Local / Face Normal
-    commands.spawn((
-        PointCloud3d(point_cloud_sphere.clone()),
-        PointCloudMaterial3d(point_cloud_materials.add(SimplePointCloudMaterial {
-            base_color_texture: Some(texture_handle.clone()),
-            ..Default::default()
-        })),
-        SplatSettings {
-            orientation: SplatOrientation::FaceNormal,
-            radius: Some(0.5),
-            point_size_mode: PointSizeMode::ScreenPixelsLocal,
-            point_size: 80.0,
-            adaptive_point_size: false,
-            uv_mapping: UVMapping::SplatOnly,
-            uv_transform: Affine2::from_scale_angle_translation(
-                Vec2::splat(2.0),
-                0.0,
-                Vec2::new(-0.5, -0.5),
-            ),
-            ..default()
-        },
-        Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)).with_scale(Vec3::splat(5.0)),
-    ));
-
-    // 2. Local Space / Billboard / Planar
-    commands.spawn((
-        PointCloud3d(point_cloud_sphere.clone()),
-        PointCloudMaterial3d(point_cloud_materials.add(SimplePointCloudMaterial {
-            base_color_texture: Some(texture_handle.clone()),
-            ..Default::default()
-        })),
-        SplatSettings {
-            radius: Some(0.5),
-            point_size_mode: PointSizeMode::LocalSpace,
-            point_size: 0.1,
-            adaptive_point_size: false,
-            orientation: SplatOrientation::Billboard,
-            uv_mapping: UVMapping::Planar,
-            uv_u: Vec3::new(0.0, 0.0, -1.0),
-            uv_v: Vec3::new(0.0, -1.0, 0.0),
-            uv_transform: Affine2::from_scale_angle_translation(
-                Vec2::splat(2.0),
-                0.0,
-                Vec2::new(-0.5, -0.5),
-            ),
-            ..default()
-        },
-        Transform::from_translation(Vec3::new(0.0, 5.0, -5.0)).with_scale(Vec3::splat(5.0)),
-    ));
-
-    // 3. Local Space / Face Normal / Planar
-    commands.spawn((
-        PointCloud3d(point_cloud_sphere.clone()),
-        PointCloudMaterial3d(point_cloud_materials.add(SimplePointCloudMaterial {
-            base_color_texture: Some(texture_handle.clone()),
-            ..Default::default()
-        })),
-        SplatSettings {
-            radius: Some(0.5),
-            point_size_mode: PointSizeMode::LocalSpace,
-            point_size: 0.1,
-            adaptive_point_size: false,
-            orientation: SplatOrientation::FaceNormal,
-            uv_mapping: UVMapping::Planar,
-            uv_u: Vec3::new(0.0, 0.0, -1.0),
-            uv_v: Vec3::new(0.0, -1.0, 0.0),
-            uv_transform: Affine2::from_scale_angle_translation(
-                Vec2::splat(2.0),
-                0.0,
-                Vec2::new(-0.5, -0.5),
-            ),
-            ..default()
-        },
-        Transform::from_translation(Vec3::new(0.0, 5.0, 0.0)).with_scale(Vec3::splat(5.0)),
-    ));
-
-    // 4. Local Space / Face Normal / Combined
-    commands.spawn((
-        PointCloud3d(point_cloud_sphere.clone()),
-        PointCloudMaterial3d(point_cloud_materials.add(SimplePointCloudMaterial {
-            base_color_texture: Some(texture_handle.clone()),
-            ..Default::default()
-        })),
-        SplatSettings {
-            radius: Some(0.5),
-            point_size_mode: PointSizeMode::LocalSpace,
-            point_size: 0.1,
-            adaptive_point_size: false,
-            orientation: SplatOrientation::FaceNormal,
-            uv_mapping: UVMapping::Combined,
-            uv_transform: Affine2::from_scale_angle_translation(
-                Vec2::splat(2.0),
-                0.0,
-                Vec2::new(-0.5, -0.5),
-            ),
-            ..default()
-        },
-        Transform::from_translation(Vec3::new(0.0, 5.0, 5.0)).with_scale(Vec3::splat(5.0)),
-    ));
-
-    // Setup planar surfaces
-    let plane_3d = Plane3d::new(Vec3::Z, Vec2::new(1.0, 1.0))
-        .mesh()
-        .subdivisions(49)
-        .build();
-
-    let animated_material = point_cloud_materials.add(SimplePointCloudMaterial {
-        base_color_texture: Some(texture_handle.clone()),
+    let material = materials.add(SimplePointCloudMaterial {
+        base_color_texture: Some(texture),
         cull_mode: None,
-        ..Default::default()
+        ..default()
     });
+    let uv_transform =
+        Affine2::from_scale_angle_translation(Vec2::splat(2.0), 0.0, Vec2::splat(-0.5));
 
-    let point_cloud_plan = point_cloud_server.load::<PointCloudMeshLoader>(plane_3d);
+    // Spheres: one per orientation/mapping combination, labelled by their position.
+    let sphere = point_cloud_server.load::<PointCloudMeshLoader>(Sphere::new(0.5).mesh().ico(4)?);
+    let spheres = [
+        (
+            SplatOrientation::FaceNormal,
+            UVMapping::SplatOnly,
+            PointSizeMode::ScreenPixelsLocal,
+            80.0,
+            Vec3::ZERO,
+        ),
+        (
+            SplatOrientation::Billboard,
+            UVMapping::Planar,
+            PointSizeMode::LocalSpace,
+            0.1,
+            Vec3::new(0.0, 5.0, -5.0),
+        ),
+        (
+            SplatOrientation::FaceNormal,
+            UVMapping::Planar,
+            PointSizeMode::LocalSpace,
+            0.1,
+            Vec3::new(0.0, 5.0, 0.0),
+        ),
+        (
+            SplatOrientation::FaceNormal,
+            UVMapping::Combined,
+            PointSizeMode::LocalSpace,
+            0.1,
+            Vec3::new(0.0, 5.0, 5.0),
+        ),
+    ];
+    for (orientation, uv_mapping, point_size_mode, point_size, position) in spheres {
+        commands.spawn((
+            PointCloud3d(sphere.clone()),
+            PointCloudMaterial3d(material.clone()),
+            SplatSettings {
+                orientation,
+                radius: Some(0.5),
+                point_size_mode,
+                point_size,
+                adaptive_point_size: false,
+                uv_mapping,
+                uv_u: Vec3::NEG_Z,
+                uv_v: Vec3::NEG_Y,
+                uv_transform,
+                ..default()
+            },
+            Transform::from_translation(position).with_scale(Vec3::splat(5.0)),
+        ));
+    }
+
+    // Planes and the lion follow the UV mapping chosen in the panel.
+    let plane = point_cloud_server.load::<PointCloudMeshLoader>(
+        Plane3d::new(Vec3::Z, Vec2::ONE)
+            .mesh()
+            .subdivisions(49)
+            .build(),
+    );
+    for (orientation, y) in [
+        (SplatOrientation::FaceNormal, 0.0),
+        (SplatOrientation::Billboard, -2.0),
+    ] {
+        commands.spawn((
+            Mappable,
+            PointCloud3d(plane.clone()),
+            PointCloudMaterial3d(material.clone()),
+            mappable_splat(orientation, uv_transform),
+            Transform::from_xyz(0.0, y, 4.0).with_rotation(Quat::from_rotation_y(FRAC_PI_2)),
+        ));
+    }
     commands.spawn((
-        MyPlan,
-        PointCloud3d(point_cloud_plan.clone()),
-        PointCloudMaterial3d(animated_material.clone()),
-        SplatSettings {
-            radius: Some(0.5),
-            point_size_mode: PointSizeMode::LocalSpace,
-            point_size: 0.04,
-            adaptive_point_size: false,
-            orientation: SplatOrientation::FaceNormal,
-            uv_mapping: UVMapping::Combined,
-            uv_transform: Affine2::from_scale_angle_translation(
-                Vec2::splat(2.0),
-                0.0,
-                Vec2::new(-0.5, -0.5),
-            ),
-            ..default()
-        },
-        Transform::from_translation(Vec3::new(0.0, 0.0, 4.0))
-            .with_rotation(Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2)),
-    ));
-
-    let animated_material_combined = point_cloud_materials.add(SimplePointCloudMaterial {
-        base_color_texture: Some(texture_handle.clone()),
-        cull_mode: Some(Face::Back),
-        ..Default::default()
-    });
-
-    commands.spawn((
-        MyPlan,
-        PointCloud3d(point_cloud_plan.clone()),
-        PointCloudMaterial3d(animated_material_combined.clone()),
-        SplatSettings {
-            radius: Some(0.5),
-            point_size_mode: PointSizeMode::LocalSpace,
-            point_size: 0.04,
-            adaptive_point_size: false,
-            orientation: SplatOrientation::Billboard,
-            uv_mapping: UVMapping::Combined,
-            uv_u: Vec3::new(1.0, 0.0, 0.0),
-            uv_v: Vec3::new(0.0, 1.0, 0.0),
-            uv_transform: Affine2::from_scale_angle_translation(
-                Vec2::splat(2.0),
-                0.0,
-                Vec2::new(-0.5, -0.5),
-            ),
-            ..default()
-        },
-        Transform::from_translation(Vec3::new(0.0, -2.0, 4.0))
-            .with_rotation(Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2)),
-    ));
-
-    // --- DETACHED LION POINT CLOUD ---
-    let lion_animated_material = point_cloud_materials.add(SimplePointCloudMaterial {
-        base_color_texture: Some(texture_handle.clone()),
-        cull_mode: Some(Face::Back),
-        ..Default::default()
-    });
-
-    let point_cloud_handle = asset_server.load("pointclouds/lion_takanawa.copc.laz");
-
-    commands.spawn((
-        MyPlan,
-        PointCloud3d(point_cloud_handle.clone()),
-        PointCloudMaterial3d(lion_animated_material.clone()),
-        SplatSettings {
-            radius: Some(0.5),
-            point_size_mode: PointSizeMode::LocalSpace,
-            point_size: 0.04,
-            adaptive_point_size: false,
-            orientation: SplatOrientation::Billboard,
-            uv_mapping: UVMapping::Planar,
-            uv_u: Vec3::new(1.0, 0.0, 0.0),
-            uv_v: Vec3::new(0.0, 1.0, 0.0),
-            uv_transform: Affine2::from_scale_angle_translation(
-                Vec2::splat(2.0),
-                0.0,
-                Vec2::new(-0.5, -0.5),
-            ),
-            ..default()
-        },
-        Transform::from_rotation(Quat::from_axis_angle(Vec3::X, -std::f32::consts::FRAC_PI_2))
-            .with_translation(Vec3::new(-15.0, 0.0, -2.0)),
-    ));
-
-    // --- GROUND PLANE FOR SHADOW RECEPTION ---
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(150.0, 150.0))),
-        MeshMaterial3d(standard_materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.8,
-            ..default()
-        })),
-        Transform::from_xyz(0.0, -2.5, 0.0),
+        Mappable,
+        PointCloud3d(asset_server.load("pointclouds/lion_takanawa.copc.laz")),
+        PointCloudMaterial3d(material),
+        mappable_splat(SplatOrientation::Billboard, uv_transform),
+        // LAS data is Z-up.
+        Transform::from_xyz(-15.0, 0.0, -2.0).with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
     ));
 
     Ok(())
 }
 
-// --- UPDATE SYSTEM ---
+fn mappable_splat(orientation: SplatOrientation, uv_transform: Affine2) -> SplatSettings {
+    SplatSettings {
+        orientation,
+        radius: Some(0.5),
+        point_size_mode: PointSizeMode::LocalSpace,
+        point_size: 0.04,
+        adaptive_point_size: false,
+        uv_mapping: UVMapping::Combined,
+        uv_u: Vec3::X,
+        uv_v: Vec3::Y,
+        uv_transform,
+        ..default()
+    }
+}
 
-fn update_material(
-    mut splat_settings_query: Query<&mut SplatSettings, With<MyPlan>>,
-    time: Res<Time<Real>>,
+fn setup_ui(mut commands: Commands) {
+    commands.spawn_scene(panel(
+        "Textures",
+        bsn_list! {
+            @choice(
+                "UV mapping (planes & lion)",
+                vec![
+                    ("Combined", UVMapping::Combined),
+                    ("Point cloud", UVMapping::PointCloudOnly),
+                    ("Splat", UVMapping::SplatOnly),
+                    ("Planar", UVMapping::Planar),
+                ],
+                UVMapping::Combined,
+            )
+            --
+            @checkbox("Animate UV transform", true,
+                |change: On<ValueChange<bool>>, mut animation: ResMut<UvAnimation>| {
+                    animation.enabled = change.value;
+                }
+            )
+            --
+            @slider("UV scale", 0.25, 8.0, 2.0, 0.25, 2,
+                |change: On<ValueChange<f32>>, mut animation: ResMut<UvAnimation>| {
+                    animation.scale = change.value;
+                }
+            )
+            --
+            @hint("Spheres, top row: billboard/planar, face normal/planar, face normal/combined. \
+                   Center: screen pixels, splat-only UVs.")
+        },
+    ));
+}
+
+fn animate_uv(
+    animation: Res<UvAnimation>,
+    time: Res<Time>,
+    mut splats: Query<&mut SplatSettings, With<Mappable>>,
 ) {
-    let modulo = (time.elapsed().as_millis() % 20000) as f32 * TAU / 20000.0;
-    let modulo_2 = (time.elapsed().as_millis() % 40000) as f32 * TAU / 40000.0;
-
-    let scale = Vec2::new(1.0 + modulo.sin() / 2.0, 1.0 + modulo_2.cos() / 2.0);
-    let translation = Vec2::new(-0.5, -0.5);
-
-    for mut splat_settings in splat_settings_query.iter_mut() {
-        splat_settings.uv_transform =
-            Affine2::from_scale_angle_translation(scale, modulo, translation);
+    if !animation.enabled && !animation.is_changed() {
+        return;
+    }
+    let (scale, angle) = if animation.enabled {
+        let t = time.elapsed_secs() * TAU;
+        (
+            animation.scale * Vec2::new(1.0 + (t / 20.0).sin() / 2.0, 1.0 + (t / 40.0).cos() / 2.0),
+            t / 20.0,
+        )
+    } else {
+        (Vec2::splat(animation.scale), 0.0)
+    };
+    for mut splat in &mut splats {
+        splat.uv_transform = Affine2::from_scale_angle_translation(scale, angle, Vec2::splat(-0.5));
     }
 }
