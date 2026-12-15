@@ -213,6 +213,10 @@ Needs a GPU runner, so make it an opt-in CI job.
 - **Acceptance.** A UTM-coordinate COPC renders without vertex wobble when zoomed in.
 
 ### B7 · OIT never activates — P0 · 0.1
+> **Status: fixed.** Regression introduced by the Bevy 0.20 migration (`09dba57` moved the OIT
+> specialization into the multipass branch). Proven and covered by `tests/oit.rs` (simple and
+> standard materials, with an object-sorting control).
+
 - **Problem.** The OIT block in `render/material/specializer.rs:95-117` is inside the
   `if let (Some(pass), Some(pass_properties))` branch, so it only runs for multipass passes. The shaders
   only use OIT outside passes (`@if(!POINTCLOUD_PASS && MATERIAL_OIT_ENABLED)`, `pbr.wesl:176`,

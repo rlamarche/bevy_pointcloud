@@ -16,7 +16,8 @@ use std::path::PathBuf;
 use bevy::{
     app::SubApps,
     asset::RenderAssetUsages,
-    camera::RenderTarget,
+    camera::{primitives::Aabb, RenderTarget},
+    mesh::PrimitiveTopology,
     prelude::*,
     render::{
         render_resource::{PollType, TextureFormat},
@@ -27,6 +28,7 @@ use bevy::{
     window::ExitCondition,
     winit::WinitPlugin,
 };
+use bevy_pointcloud::{PointCloud, PointCloudChunk, PointCloudChunkTopology, PointCloudTopology};
 
 /// Frames allowed for a screenshot readback to come back once requested.
 const MAX_READBACK_FRAMES: u32 = 8;
@@ -221,4 +223,34 @@ pub fn save(image: &Image, name: &str) -> PathBuf {
         .save(&path)
         .expect("write capture");
     path
+}
+
+/// A flat point cloud asset (a single chunk, no server) made of `positions`.
+pub fn flat_point_cloud(world: &mut World, positions: Vec<Vec3>) -> Handle<PointCloud> {
+    let point_count = positions.len();
+    let (min, max) = positions.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(min, max), &p| (min.min(p), max.max(p)),
+    );
+    let aabb = Aabb::from_min_max(min, max);
+    let mut mesh = Mesh::new(PrimitiveTopology::PointList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    let vertex_buffer_size = mesh.get_vertex_buffer_size();
+
+    let mesh_handle = world.resource_mut::<Assets<Mesh>>().add(mesh.clone());
+    let chunk = world
+        .resource_mut::<Assets<PointCloudChunk>>()
+        .add(PointCloudChunk {
+            topology: PointCloudChunkTopology::Flat,
+            point_count,
+            mesh: Some(mesh),
+            mesh_handle: Some(mesh_handle),
+            aabb: Some(aabb),
+            vertex_buffer_size,
+        });
+    world.resource_mut::<Assets<PointCloud>>().add(PointCloud {
+        topology: PointCloudTopology::Flat(chunk),
+        spacing: None,
+        aabb: Some(aabb),
+    })
 }

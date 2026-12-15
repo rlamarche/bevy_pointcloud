@@ -191,7 +191,8 @@ impl Plugin for RenderPointCloudPlugin {
                     extract_camera_prepass_phase,
                     extract_pointcloud_instances
                         .in_set(PointCloudExtractionSystems::ExtractPointClouds),
-                    extract_pointcloud_chunk_instances.in_set(PointCloudExtractionSystems::ExtractPointClouds), //.after(extract_meshes_for_cpu_building),
+                    extract_pointcloud_chunk_instances
+                        .in_set(PointCloudExtractionSystems::ExtractPointClouds), //.after(extract_meshes_for_cpu_building),
                     extract_lights_visible_point_cloud_chunks
                         .in_set(PointCloudExtractionSystems::ExtractPointClouds)
                         .before(extract_lights),
