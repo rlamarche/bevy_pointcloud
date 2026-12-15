@@ -12,19 +12,16 @@
 mod common;
 
 use bevy::{
-    asset::RenderAssetUsages,
-    camera::{primitives::Aabb, OrthographicProjection, Projection, ScalingMode},
+    camera::{OrthographicProjection, Projection, ScalingMode},
     core_pipeline::tonemapping::Tonemapping,
     light::{CascadeShadowConfigBuilder, GlobalAmbientLight},
-    mesh::{Mesh, PrimitiveTopology},
     prelude::*,
 };
 use bevy_pointcloud::{
-    PointCloud, PointCloud3d, PointCloudChunk, PointCloudChunkTopology, PointCloudMaterial3d,
-    PointCloudPlugin, PointCloudTopology, PointSizeMode, SimplePointCloudMaterial,
-    SplatOrientation, SplatSettings,
+    PointCloud, PointCloud3d, PointCloudMaterial3d, PointCloudPlugin, PointSizeMode,
+    SimplePointCloudMaterial, SplatOrientation, SplatSettings,
 };
-use common::{mean_luminance, pixel, save, HeadlessRender, TestRenderTarget};
+use common::{flat_point_cloud, mean_luminance, pixel, save, HeadlessRender, TestRenderTarget};
 
 const SIZE: u32 = 128;
 const PX_PER_UNIT: f32 = SIZE as f32 / 4.0;
@@ -67,32 +64,11 @@ fn triangle_point_cloud(world: &mut World) -> Handle<PointCloud> {
         for j in 0..=100 {
             let p = Vec2::new(-1.5 + i as f32 * step, -0.5 + j as f32 * step);
             if inside(p) {
-                positions.push([p.x, 1.0, p.y]);
+                positions.push(Vec3::new(p.x, 1.0, p.y));
             }
         }
     }
-    let point_count = positions.len();
-    let mut mesh = Mesh::new(PrimitiveTopology::PointList, RenderAssetUsages::default());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    let vertex_buffer_size = mesh.get_vertex_buffer_size();
-    let aabb = Aabb::from_min_max(Vec3::new(-1.5, 1.0, -0.5), Vec3::new(-0.5, 1.0, 0.5));
-
-    let mesh_handle = world.resource_mut::<Assets<Mesh>>().add(mesh.clone());
-    let chunk = world
-        .resource_mut::<Assets<PointCloudChunk>>()
-        .add(PointCloudChunk {
-            topology: PointCloudChunkTopology::Flat,
-            point_count,
-            mesh: Some(mesh),
-            mesh_handle: Some(mesh_handle),
-            aabb: Some(aabb),
-            vertex_buffer_size,
-        });
-    world.resource_mut::<Assets<PointCloud>>().add(PointCloud {
-        topology: PointCloudTopology::Flat(chunk),
-        spacing: None,
-        aabb: Some(aabb),
-    })
+    flat_point_cloud(world, positions)
 }
 
 /// Marks the directional light so tests can move it.
