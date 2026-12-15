@@ -5,7 +5,7 @@
 //!   flight) with runtime budget sliders.
 
 use bevy::{
-    diagnostic::{DiagnosticPath, DiagnosticsStore, FrameTimeDiagnosticsPlugin},
+    diagnostic::{Diagnostic, DiagnosticPath, DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     feathers::{theme::ThemeBackgroundColor, tokens},
     prelude::*,
     scene::{bsn, bsn_list, Scene},
@@ -158,11 +158,11 @@ fn sync_budget_sliders(
 }
 
 fn smoothed(store: &DiagnosticsStore, path: &DiagnosticPath) -> Option<f64> {
-    store.get(path).and_then(|d| d.smoothed())
+    store.get(path).and_then(Diagnostic::smoothed)
 }
 
 fn latest(store: &DiagnosticsStore, path: &DiagnosticPath) -> Option<f64> {
-    store.get(path).and_then(|d| d.value())
+    store.get(path).and_then(Diagnostic::value)
 }
 
 fn millions(points: f64) -> String {

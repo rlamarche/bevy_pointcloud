@@ -107,7 +107,7 @@ fn frame_cameras(
     cameras: &mut Query<(&mut PanOrbitCamera, &mut Projection)>,
 ) {
     let center = global_transform.transform_point(aabb.center.into());
-    let half_extents = global_transform.affine().matrix3 * Vec3A::from(aabb.half_extents);
+    let half_extents = global_transform.affine().matrix3 * aabb.half_extents;
     // Bounding sphere radius (an upper bound for rotated boxes).
     let radius = half_extents.length().max(f32::EPSILON);
 
