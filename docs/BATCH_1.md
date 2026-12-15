@@ -14,7 +14,7 @@ the commit message (`fix(B1): …`).
 | F1 | done | `cargo hack check --each-feature --lib` (19/19) | `4d099c9` |
 | B1 | **not reproduced**: frame 1 is black for the whole scene, frame 2 has the shadows; not worth fixing as is | `tests/shadows.rs` (kept as a guard) | `5f139d7`, `c869022` |
 | B7 | done (regression from the Bevy 0.20 migration) | `tests/oit.rs` fails without the fix | `c52d5a8` |
-| B9 | 2 of 3 leaks fixed; `ViewPointCloudBindGroups` remains | `tests/leaks.rs` (21 → 1 entries after 20 cycles) | `67800f7` |
+| B9 | done: 2 leaks fixed; the 3rd case (stale `ViewPointCloudBindGroups`) proven not to be a bug | `tests/leaks.rs` (21 → 1 entries after 20 cycles; replacement drawn; GPU state freed) | `67800f7` + next |
 | B10a | done | `tests/multipass.rs` (x-ray without multipass panicked) | `7f3a7a9` |
 | — | **new bug fixed**: under a tight GPU budget the cloud vanished up close (root GPU-evicted for a child) | `tests/streaming.rs` (2 and 4 MiB) | `c34d206` |
 | B4a | done except `load_colors` (L1) | unit tests in `loader/las.rs` (normals at 12 extra bytes, alpha of colorless points) | `04a5678` |

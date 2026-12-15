@@ -448,20 +448,3 @@ fn mesh_flags_from_components(
 
     mesh_flags
 }
-
-// /// Free allocated buffers & bindgroups for removed point clouds
-// pub fn free_removed_point_cloud_uniforms(
-//     mut removed_items: Extract<RemovedComponents<PointCloud3d>>,
-//     mut prepared_point_cloud_uniforms: ResMut<PreparedPointCloudUniforms>,
-//     mut view_point_clouds_bind_groups: Query<&mut ViewPointCloudBindGroups>,
-// ) {
-//     for entity in removed_items.read() {
-//         let main_entity = MainEntity::from(entity);
-//         for mut view_point_cloud_bind_groups in &mut view_point_clouds_bind_groups {
-//             for (_, bind_groups) in view_point_cloud_bind_groups.bind_groups.iter_mut() {
-//                 bind_groups.remove(&main_entity);
-//             }
-//         }
-//         prepared_point_cloud_uniforms.remove(&main_entity);
-//     }
-// }
