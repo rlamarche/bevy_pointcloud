@@ -199,6 +199,13 @@ Needs a GPU runner, so make it an opt-in CI job.
 - `panic!` on `InvalidGenerationError::Occupied` (`src/server/task.rs:201`) → `error!` and drop the result.
 - Fixed by L1 if L1 lands first; otherwise fix in place.
 
+> **Status: fixed except `load_colors`** (B4a, `fix/batch-1`). Unit tests in `src/loader/las.rs`
+> reproduced two bugs: normals in exactly 12 extra bytes were ignored, and `LasLoader` gave
+> colorless points alpha 0. Both are fixed, the normals one in COPC too. The `point.unwrap()` was
+> not reachable in practice (`read_all()?` already validates the bytes; a truncated file is a
+> clean error, kept as a test) but is now `?`. The `Occupied` panic is now an `error!`.
+> Remaining: `load_colors` (L1).
+
 ### B5 · Explicit shadow-pass shader def — P1 · 0.1
 - **Problem.** `prepass.wesl:115` uses `VIEW_PROJECTION_ORTHOGRAPHIC` to detect shadow passes, so
   orthographic cameras lose the weighted-splat depth offset.

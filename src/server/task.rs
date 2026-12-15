@@ -5,7 +5,7 @@ use bevy::{
         hierarchy::ChildOf,
         system::{Commands, Res, ResMut},
     },
-    log::{debug, info, warn},
+    log::{debug, error, info, warn},
     platform::collections::HashMap,
     time::{Real, Time},
 };
@@ -53,7 +53,9 @@ pub fn handle_internal_point_cloud_events(
                     Ok(_) => {}
                     Err(err) => match err {
                         InvalidGenerationError::Occupied { .. } => {
-                            panic!("Invalid asset id encountered");
+                            // Another asset took this id: drop this one rather than panic.
+                            error!("Dropping loaded point cloud {id:?}: its asset id is occupied");
+                            continue;
                         }
                         InvalidGenerationError::Removed { .. } => {
                             // The asset has been removed, continue with no error

@@ -99,14 +99,14 @@ impl<S: ByteSource> OctreeLoader for LasLoader<S> {
         let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
         let mut point_count = 0;
 
-        las_reader.read_all()?.points().for_each(|point| {
-            let point = point.unwrap();
+        for point in las_reader.read_all()?.points() {
+            let point = point?;
             let vec = Vec3::new(point.x as f32, point.y as f32, point.z as f32);
 
             min = min.min(vec);
             max = max.max(vec);
             point_count += 1;
-        });
+        }
 
         let aabb = Aabb::from_min_max(min, max);
 
@@ -151,7 +151,8 @@ impl<S: ByteSource> OctreeLoader for LasLoader<S> {
                     1.0,
                 ]);
             } else {
-                colors.push([0.0, 0.0, 0.0, 0.0]);
+                // Opaque black, as in the COPC and Potree loaders: alpha 0 points are discarded.
+                colors.push([0.0, 0.0, 0.0, 1.0]);
             }
         }
 
@@ -258,7 +259,7 @@ fn load_points_as_mesh(
     let mut maybe_normals: Option<Vec<[f32; 3]>> =
         // assume normals are stored in extra bytes in f32 format
         // TODO: add an option to load normals from double ?
-        if settings.load_normals && header.point_format().extra_bytes > 3 * size_of::<f32>() as u16 {
+        if settings.load_normals && header.point_format().extra_bytes >= 3 * size_of::<f32>() as u16 {
             Some(Vec::with_capacity(point_count))
         } else {
             None
@@ -285,11 +286,12 @@ fn load_points_as_mesh(
                     1.0,
                 ]);
             } else {
-                colors.push([0.0, 0.0, 0.0, 0.0]);
+                // Opaque black, as in the COPC and Potree loaders: alpha 0 points are discarded.
+                colors.push([0.0, 0.0, 0.0, 1.0]);
             }
         }
         if let Some(normals) = &mut maybe_normals {
-            if point.extra_bytes.len() > size_of::<f32>() * 3 {
+            if point.extra_bytes.len() >= size_of::<f32>() * 3 {
                 normals.push(*bytemuck::from_bytes(
                     &point.extra_bytes[0..size_of::<f32>() * 3],
                 ));
@@ -323,4 +325,105 @@ fn load_points_as_mesh(
     }
 
     Ok(mesh)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use bevy::{
+        mesh::{Mesh, VertexAttributeValues},
+        tasks::block_on,
+    };
+    use las::{point::Format, Builder, Color, Point, Writer};
+
+    use super::{load_points_as_mesh, LasLoader, LasLoaderSettings};
+    use crate::{OctreeHierarchyBuilder, OctreeLoader};
+
+    /// An in-memory LAS file with 3 points.
+    fn las_file(has_color: bool, extra_bytes: u16) -> Vec<u8> {
+        let mut builder = Builder::from((1, 4));
+        let mut format = Format::new(if has_color { 2 } else { 0 }).unwrap();
+        format.extra_bytes = extra_bytes;
+        builder.point_format = format;
+        let header = builder.into_header().unwrap();
+        let mut writer = Writer::new(Cursor::new(Vec::new()), header).unwrap();
+        for i in 0..3 {
+            let normal: [f32; 3] = [0.0, 0.0, 1.0];
+            let mut extra = bytemuck::cast_slice::<f32, u8>(&normal).to_vec();
+            extra.resize(extra_bytes as usize, 0);
+            writer
+                .write_point(Point {
+                    x: i as f64,
+                    y: 0.0,
+                    z: 0.0,
+                    color: has_color.then_some(Color::new(65535, 0, 0)),
+                    extra_bytes: extra,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        writer.into_inner().unwrap().into_inner()
+    }
+
+    fn colors(mesh: &Mesh) -> &Vec<[f32; 4]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(VertexAttributeValues::Float32x4(colors)) => colors,
+            other => panic!("unexpected colors: {other:?}"),
+        }
+    }
+
+    fn normals(mesh: &Mesh) -> Option<&Vec<[f32; 3]>> {
+        match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(normals)) => Some(normals),
+            None => None,
+            other => panic!("unexpected normals: {other:?}"),
+        }
+    }
+
+    fn asset_loader_mesh(file: Vec<u8>, settings: &LasLoaderSettings) -> Mesh {
+        let mut reader = las::Reader::new(Cursor::new(file)).unwrap();
+        load_points_as_mesh(3, &mut reader, settings).unwrap()
+    }
+
+    /// Normals stored in exactly 12 extra bytes (3 × f32) are loaded.
+    #[test]
+    fn normals_in_exactly_twelve_extra_bytes_are_loaded() {
+        let settings = LasLoaderSettings {
+            load_normals: true,
+            ..Default::default()
+        };
+        for extra_bytes in [12, 16] {
+            let mesh = asset_loader_mesh(las_file(true, extra_bytes), &settings);
+            assert_eq!(
+                normals(&mesh).map(Vec::as_slice),
+                Some(&[[0.0, 0.0, 1.0]; 3][..]),
+                "{extra_bytes} extra bytes"
+            );
+        }
+        let mesh = asset_loader_mesh(las_file(true, 8), &settings);
+        assert_eq!(normals(&mesh), None, "8 extra bytes can't hold normals");
+    }
+
+    /// Points without colors are opaque black, as in the COPC and Potree loaders: alpha 0 points
+    /// are discarded by the normalize pass.
+    #[test]
+    fn octree_las_loader_without_colors_is_opaque() {
+        let loader = LasLoader::from(las_file(false, 0));
+        let mut builder = OctreeHierarchyBuilder::new();
+        block_on(loader.load_initial_hierarchy(&mut builder)).unwrap();
+        let chunk = block_on(loader.load_chunk(&3)).unwrap();
+        let mesh = chunk.mesh.unwrap();
+        assert_eq!(colors(&mesh), &vec![[0.0, 0.0, 0.0, 1.0]; 3]);
+    }
+
+    /// A truncated file is an error, not a panic.
+    #[test]
+    fn truncated_las_is_an_error() {
+        let mut file = las_file(true, 0);
+        file.truncate(file.len() - 10);
+        let loader = LasLoader::from(file);
+        let mut builder = OctreeHierarchyBuilder::new();
+        assert!(block_on(loader.load_initial_hierarchy(&mut builder)).is_err());
+    }
 }
