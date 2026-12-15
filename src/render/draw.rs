@@ -28,9 +28,9 @@ use bevy::{
 };
 
 use crate::render::{
-    point_cloud::point_cloud_bind_group_offsets, prepass::skins_use_uniform_buffers, render_phase::batching::PhaseIndirectParametersBuffers,
-    RenderPointCloudChunkInstances, RenderPointCloudInstances, RenderPointCloudMaterialInstances,
-    ViewPointCloudBindGroups,
+    point_cloud::point_cloud_bind_group_offsets, prepass::skins_use_uniform_buffers,
+    render_phase::batching::PhaseIndirectParametersBuffers, RenderPointCloudChunkInstances,
+    RenderPointCloudInstances, RenderPointCloudMaterialInstances, ViewPointCloudBindGroups,
 };
 
 /// A [`RenderCommand`] that sets the pipeline for the [`CachedRenderPipelinePhaseItem`].

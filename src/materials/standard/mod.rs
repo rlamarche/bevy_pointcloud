@@ -624,8 +624,7 @@ impl PointCloudMaterial for StandardPointCloudMaterial {
                 }
             }
 
-            if material_key
-                .intersects(StandardMaterialKey::SPECULAR_TRANSMISSION)
+            if material_key.intersects(StandardMaterialKey::SPECULAR_TRANSMISSION)
                 && key
                     .mesh_key
                     .contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE)

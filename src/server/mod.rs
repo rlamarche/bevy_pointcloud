@@ -1,6 +1,8 @@
 mod byte_source;
 mod diagnostics;
 mod eviction;
+// Keeps task handles alive; single-threaded and wasm builds detach tasks instead.
+#[cfg(not(any(target_arch = "wasm32", not(feature = "multi_threaded"))))]
 mod infos;
 mod octree_loader;
 mod resources;
@@ -11,12 +13,7 @@ use std::sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard};
 use bevy::{
     app::{Plugin, PostUpdate},
     asset::{AssetEventSystems, AssetHandleProvider, AssetId, Assets, Handle},
-    ecs::{
-        error::BevyError,
-        resource::Resource,
-        schedule::{IntoScheduleConfigs, SystemSet},
-        world::FromWorld,
-    },
+    ecs::{error::BevyError, resource::Resource, schedule::IntoScheduleConfigs, world::FromWorld},
     log::{error, warn},
     platform::{collections::HashMap, sync::RwLock},
     prelude::{Deref, DerefMut},
@@ -27,25 +24,18 @@ use crossbeam_channel::{Receiver, Sender};
 use thiserror::Error;
 
 use crate::{
-    NodeId, PointCloud, PointCloudNode, PointCloudNodeKey, PointCloudNodeStatus,
-    PointCloudVisibilitySystems,
+    NodeId, PointCloud, PointCloudLoadTasks, PointCloudNode, PointCloudNodeStatus,
+    PointCloudServerSystems, PointCloudVisibilitySystems,
 };
 
 pub use byte_source::*;
 pub use diagnostics::PointCloudServerDiagnosticsPlugin;
 pub use eviction::*;
+#[cfg(not(any(target_arch = "wasm32", not(feature = "multi_threaded"))))]
 use infos::*;
 pub use octree_loader::*;
 pub use resources::*;
 pub use task::*;
-
-/// A system set where commands accumulated when handling point cloud events are applied to the
-/// world. So, depending on this system set will make sure that inserted components are available
-/// (like Aabb for example).
-///
-/// [`Messages`]: bevy_ecs::message::Messages
-#[derive(Debug, Hash, PartialEq, Eq, Clone, SystemSet)]
-pub struct PointCloudServerSystems;
 
 #[derive(Default)]
 pub struct PointCloudServerPlugin {
@@ -175,6 +165,7 @@ impl FromWorld for PointCloudServer {
 
         Self {
             data: Arc::new(PointCloudServerData {
+                #[cfg(not(any(target_arch = "wasm32", not(feature = "multi_threaded"))))]
                 infos: RwLock::new(PointCloudServerInfos::default()),
                 loaders: Arc::new(RwLock::new(PointCloudServerLoaders(HashMap::new()))),
                 handle_provider,
@@ -269,7 +260,7 @@ impl PointCloudServer {
         {
             let mut infos = self.write_infos();
             infos.pending_tasks.insert(
-                TaskId::LoadSubHierarchy(PointCloudNodeKey {
+                TaskId::LoadSubHierarchy(crate::PointCloudNodeKey {
                     id: asset_id,
                     node_id,
                 }),
@@ -325,7 +316,7 @@ impl PointCloudServer {
         {
             let mut infos = self.write_infos();
             infos.pending_tasks.insert(
-                TaskId::LoadChunk(PointCloudNodeKey {
+                TaskId::LoadChunk(crate::PointCloudNodeKey {
                     id: asset_id,
                     node_id,
                 }),
@@ -339,6 +330,7 @@ impl PointCloudServer {
         Ok(())
     }
 
+    #[cfg(not(any(target_arch = "wasm32", not(feature = "multi_threaded"))))]
     pub(crate) fn write_infos(&self) -> RwLockWriteGuard<'_, PointCloudServerInfos> {
         self.data
             .infos
@@ -368,6 +360,7 @@ pub struct PointCloudServerLoaders(
 
 /// Internal data used by [`PointCloudServer`]. This is intended to be used from within an [`Arc`].
 pub(crate) struct PointCloudServerData {
+    #[cfg(not(any(target_arch = "wasm32", not(feature = "multi_threaded"))))]
     pub(crate) infos: RwLock<PointCloudServerInfos>,
     pub(crate) loaders: Arc<RwLock<PointCloudServerLoaders>>,
     pub(crate) handle_provider: AssetHandleProvider,

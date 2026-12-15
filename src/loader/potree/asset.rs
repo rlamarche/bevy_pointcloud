@@ -1,10 +1,15 @@
+#[cfg(feature = "file_source")]
 use std::path::PathBuf;
 
 use bytes::Bytes;
 use potree::asset::PotreeAsset;
 use thiserror::Error;
 
-use crate::{ByteSource, ByteSourceError, FileSource, HttpSource};
+#[cfg(feature = "file_source")]
+use crate::FileSource;
+#[cfg(feature = "http_source")]
+use crate::HttpSource;
+use crate::{ByteSource, ByteSourceError};
 
 pub struct PotreeAssetSource<S: ByteSource> {
     metadata: S,
@@ -39,6 +44,7 @@ impl<S: ByteSource> PotreeAsset for PotreeAssetSource<S> {
     }
 }
 
+#[cfg(feature = "file_source")]
 impl PotreeAssetSource<FileSource> {
     pub fn from_path(
         path: impl Into<PathBuf>,
@@ -53,6 +59,7 @@ impl PotreeAssetSource<FileSource> {
     }
 }
 
+#[cfg(feature = "http_source")]
 impl PotreeAssetSource<HttpSource> {
     pub fn from_url(url: &str) -> Result<PotreeAssetSource<HttpSource>, ByteSourceError> {
         let base_url = if url.ends_with('/') {
