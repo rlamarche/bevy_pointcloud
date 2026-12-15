@@ -5,7 +5,9 @@
 //! - a white lit plane at `y = 0`;
 //! - an unlit red triangle of points at `y = 1`, centered on `x = -1`;
 //! - a directional light shining along `(1, -1, 0)`, so the triangle's shadow is the same triangle
-//!   shifted by `+1` along X: centered on `x = 0`.
+//!   shifted by `+1` along X: centered on `x = 0`;
+//! - a regular Bevy cube (0.5 wide, on the plane at `x = 0.3, z = 1.2`) as a control: its shadow
+//!   covers `x ∈ [0.55, 1.05]` next to it.
 
 mod common;
 
@@ -110,7 +112,16 @@ fn setup_scene(world: &mut World) {
             perceptual_roughness: 1.0,
             ..default()
         });
-    world.spawn((Mesh3d(plane), MeshMaterial3d(white)));
+    world.spawn((Mesh3d(plane), MeshMaterial3d(white.clone())));
+
+    let cube = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::from_length(0.5));
+    world.spawn((
+        Mesh3d(cube),
+        MeshMaterial3d(white),
+        Transform::from_xyz(0.3, 0.25, 1.2),
+    ));
 
     let point_cloud = triangle_point_cloud(world);
     let red = world
@@ -173,26 +184,42 @@ fn new_app() -> HeadlessRender {
     })
 }
 
-/// The scene is ready once the point cloud (unlit red) and the lit plane are both drawn.
-fn scene_ready(image: &Image) -> bool {
-    let cloud = to_px(centroid());
-    let c = pixel(image, cloud.x, cloud.y);
-    let lit = to_px(Vec2::new(1.2, 1.2));
-    c.red > 0.5 && c.green < 0.1 && mean_luminance(image, around(lit).0, around(lit).1) > 0.05
+/// A point of the plane that no shadow reaches.
+const LIT: Vec2 = Vec2::new(1.5, -1.5);
+/// A point of the plane inside the control cube's shadow.
+const CUBE_SHADOW: Vec2 = Vec2::new(0.8, 1.2);
+
+fn luminance_at(image: &Image, xz: Vec2) -> f32 {
+    let (xs, ys) = around(to_px(xz));
+    mean_luminance(image, xs, ys)
 }
 
-/// Asserts that the triangle's shadow (centered on `x = 0`) is much darker than an unshadowed
-/// area of the plane.
+/// The point cloud (unlit red) is drawn.
+fn cloud_drawn(image: &Image) -> bool {
+    let cloud = to_px(centroid());
+    let c = pixel(image, cloud.x, cloud.y);
+    c.red > 0.5 && c.green < 0.1
+}
+
+/// The scene is ready once the point cloud and the lit plane are both drawn.
+fn scene_ready(image: &Image) -> bool {
+    cloud_drawn(image) && luminance_at(image, LIT) > 0.05
+}
+
+/// Whether the area around `xz` is in shadow: much darker than the lit plane.
+fn in_shadow(image: &Image, xz: Vec2) -> bool {
+    luminance_at(image, xz) < 0.5 * luminance_at(image, LIT)
+}
+
+/// Asserts that the triangle's shadow (centered on `x = 0`) is drawn.
 fn assert_shadow(image: &Image, name: &str) {
     let path = save(image, name);
-    let shadow = around(to_px(centroid() + Vec2::X));
-    let lit = around(to_px(Vec2::new(1.2, 1.2)));
-    let shadow_lum = mean_luminance(image, shadow.0, shadow.1);
-    let lit_lum = mean_luminance(image, lit.0, lit.1);
     assert!(
-        shadow_lum < 0.5 * lit_lum,
-        "no point cloud shadow: luminance {shadow_lum:.3} in the shadow area vs {lit_lum:.3} on the \
-         lit plane (see {})",
+        in_shadow(image, centroid() + Vec2::X),
+        "no point cloud shadow: luminance {:.3} in the shadow area vs {:.3} on the lit plane \
+         (see {})",
+        luminance_at(image, centroid() + Vec2::X),
+        luminance_at(image, LIT),
         path.display()
     );
 }
@@ -222,6 +249,41 @@ fn moved_light_casts_point_cloud_shadow() {
 /// Bevy shadow components don't exist yet on the first frame, and only retries `Changed` lights.
 /// It works today because `CascadesVisiblePointCloudEntities` is mutated every frame; making that
 /// change detection precise would bring the bug back.
+/// Roadmap B1: on the first frame where the point cloud is drawn, its shadow must be drawn too,
+/// so an app can render a single frame and exit (e.g. an orthophoto with shadows). Every frame is
+/// captured; the control cube tells whether Bevy itself has its shadow on that frame.
+///
+/// Today frame 1 is black for everything (Bevy's own meshes included: assets are not uploaded
+/// yet) and frame 2 has the point cloud, its shadow and the cube's shadow.
+#[test]
+fn first_frame_has_point_cloud_shadow() {
+    let mut app = new_app();
+    let frames = app.capture_frames(20);
+    let summary: Vec<String> = frames
+        .iter()
+        .map(|(frame, image)| {
+            format!(
+                "frame {frame}: plane lum {:.2} / cloud {} / cloud shadow {} / cube shadow {}",
+                luminance_at(image, LIT),
+                cloud_drawn(image),
+                in_shadow(image, centroid() + Vec2::X),
+                in_shadow(image, CUBE_SHADOW),
+            )
+        })
+        .collect();
+    let (frame, image) = frames
+        .iter()
+        .find(|(_, image)| cloud_drawn(image))
+        .unwrap_or_else(|| panic!("point cloud never drawn:\n{}", summary.join("\n")));
+    let path = save(image, "shadows_first_frame");
+    assert!(
+        in_shadow(image, centroid() + Vec2::X),
+        "frame {frame} is the first with the point cloud, but without its shadow (see {}):\n{}",
+        path.display(),
+        summary.join("\n")
+    );
+}
+
 #[test]
 fn static_light_casts_point_cloud_shadow() {
     let mut app = new_app();
