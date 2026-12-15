@@ -8,12 +8,11 @@ use bevy::{
     color::LinearRgba,
     ecs::{
         entity::Entity,
-        error::BevyError,
         query::With,
         system::{Commands, Query, Res, ResMut},
     },
     image::ToExtents,
-    log::error,
+    log::{error, error_once},
     pbr::ViewKeyCache,
     render::{
         camera::ExtractedCamera,
@@ -226,8 +225,31 @@ pub fn prepare_pointcloud_bind_groups<M: PointCloudMaterial, const PASS: usize>(
                 view_point_cloud_bind_groups.bind_groups.remove(main_entity);
 
                 // then create a new if a texture is available
-                if let Some(ref texture) = visible_nodes_texture.texture {
-                    let mut bind_group_entries = Vec::with_capacity(3 + pass.inputs.len());
+                // Inputs from passes that are not prepared for this view (a material bug): skip
+                // the pass instead of panicking.
+                let input_entries = pass
+                    .inputs
+                    .iter()
+                    .map(|input| {
+                        view_multipass_textures
+                            .get(&input.source_pass)
+                            .map(|pass_texture| BindGroupEntry {
+                                binding: input.binding_slot,
+                                resource: pass_texture.texture.default_view.into_binding(),
+                            })
+                    })
+                    .collect::<Option<Vec<_>>>();
+                if input_entries.is_none() {
+                    error_once!(
+                        "Pass {} reads a pass that is not prepared for this view; skipping it",
+                        pass.label
+                    );
+                }
+
+                if let (Some(texture), Some(input_entries)) =
+                    (visible_nodes_texture.texture.as_ref(), input_entries)
+                {
+                    let mut bind_group_entries = Vec::with_capacity(4 + input_entries.len());
 
                     bind_group_entries.push(BindGroupEntry {
                         binding: 0,
@@ -248,21 +270,7 @@ pub fn prepare_pointcloud_bind_groups<M: PointCloudMaterial, const PASS: usize>(
                             .into_binding(),
                     });
 
-                    for input in &pass.inputs {
-                        let pass_texture = view_multipass_textures
-                            .get(&input.source_pass)
-                            .ok_or_else(|| {
-                                BevyError::from(format!(
-                                    "Pass {} references unexisting pass with index {}",
-                                    pass.label, input.source_pass
-                                ))
-                            })
-                            .unwrap();
-                        bind_group_entries.push(BindGroupEntry {
-                            binding: input.binding_slot,
-                            resource: pass_texture.texture.default_view.into_binding(),
-                        });
-                    }
+                    bind_group_entries.extend(input_entries);
 
                     let bind_group = render_device.create_bind_group(
                         "view_point_cloud_pass",

@@ -88,6 +88,9 @@ use crate::{
     PointCloudTopologyKind,
 };
 
+/// Maximum number of passes of a multipass material (`PointCloudMaterial::PassId` variants).
+pub const MAX_MATERIAL_PASSES: usize = 10;
+
 pub use components::*;
 pub use fullscreen::*;
 pub use phase::*;
@@ -149,7 +152,6 @@ impl<M: PointCloudMaterial> Plugin for MultipassMaterialPlugin<M> {
         render_app
             .init_gpu_resource::<SpecializedMultipassMaterialPipelineCache<M>>()
             .init_gpu_resource::<SpecializedFullscreenPointCloudPipelines<M, FullscreenMaterialPipelineSpecializer>>()
-            .init_gpu_resource::<PendingMultipassMeshMaterialQueues<M>>()
             .add_systems(
                 Render,
                 (
@@ -189,7 +191,10 @@ impl<M: PointCloudMaterial> Plugin for MultipassMaterialPlugin<M> {
             10 => {
                 register_passes!(app, M, self.debug_flags, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
             }
-            _ => panic!("Unsupported number of passes."),
+            count => panic!(
+                "Material {} has {count} passes, at most {MAX_MATERIAL_PASSES} are supported.",
+                core::any::type_name::<M>()
+            ),
         }
 
         // // Pass 0 (e.g. Depth pass)
@@ -271,6 +276,8 @@ impl<M: PointCloudMaterial, const PASS: usize> Plugin for MaterialPassPlugin<M, 
             return;
         };
 
+        render_app.init_gpu_resource::<PendingMultipassMeshMaterialQueues<M, PASS>>();
+
         match PASS {
             0 => {
                 add_pass_system!(render_app, M, 0);
@@ -287,7 +294,22 @@ impl<M: PointCloudMaterial, const PASS: usize> Plugin for MaterialPassPlugin<M, 
             4 => {
                 add_pass_system!(render_app, M, 4, 3);
             }
-            _ => panic!("Unsupported number of passes."),
+            5 => {
+                add_pass_system!(render_app, M, 5, 4);
+            }
+            6 => {
+                add_pass_system!(render_app, M, 6, 5);
+            }
+            7 => {
+                add_pass_system!(render_app, M, 7, 6);
+            }
+            8 => {
+                add_pass_system!(render_app, M, 8, 7);
+            }
+            9 => {
+                add_pass_system!(render_app, M, 9, 8);
+            }
+            _ => unreachable!("at most {MAX_MATERIAL_PASSES} passes are registered"),
         }
     }
 }
@@ -531,18 +553,19 @@ impl core::fmt::Debug for MultipassSpecializationWorkItem {
     }
 }
 
-/// Holds all entities with mesh materials for which the prepass couldn't be
-/// specialized and/or queued because their materials hadn't loaded yet.
+/// Holds all entities with mesh materials for which the pass `PASS` couldn't be specialized and/or
+/// queued because their materials hadn't loaded yet. One per pass: every pass prepares its queues
+/// for the new frame, which would drop the entities pending in the other passes.
 ///
 /// See the [`PendingQueues`] documentation for more information.
 #[derive(Deref, DerefMut, Resource)]
-pub struct PendingMultipassMeshMaterialQueues<M> {
+pub struct PendingMultipassMeshMaterialQueues<M, const PASS: usize> {
     #[deref]
     pub pending_queues: PendingQueues,
     _phantom: PhantomData<M>,
 }
 
-impl<M> Default for PendingMultipassMeshMaterialQueues<M> {
+impl<M, const PASS: usize> Default for PendingMultipassMeshMaterialQueues<M, PASS> {
     fn default() -> Self {
         Self {
             pending_queues: Default::default(),
@@ -575,7 +598,7 @@ pub(crate) struct SpecializeMultipassSystemParam<'w, 's, M: PointCloudMaterial, 
         Res<'w, ViewBinnedChunksRenderPhases<Opaque3dChunkMultipass<M, PASS>>>,
     specialized_multipass_material_pipeline_cache:
         ResMut<'w, SpecializedMultipassMaterialPipelineCache<M>>,
-    pending_multipass_mesh_material_queues: ResMut<'w, PendingMultipassMeshMaterialQueues<M>>,
+    pending_multipass_mesh_material_queues: ResMut<'w, PendingMultipassMeshMaterialQueues<M, PASS>>,
     dirty_specializations: Res<'w, PointCloudDirtySpecializations>,
     this_run: SystemChangeTick,
 }
@@ -912,7 +935,7 @@ pub fn queue_multipass_material_meshes<M: PointCloudMaterial, const PASS: usize>
     >,
     mut views: Query<(&ExtractedView, &RenderVisibleEntities)>,
     specialized_material_pipeline_cache: Res<SpecializedMultipassMaterialPipelineCache<M>>,
-    mut pending_multipass_mesh_material_queues: ResMut<PendingMultipassMeshMaterialQueues<M>>,
+    mut pending_multipass_mesh_material_queues: ResMut<PendingMultipassMeshMaterialQueues<M, PASS>>,
     dirty_specializations: Res<PointCloudDirtySpecializations>,
     draw_functions: Res<DrawFunctions<Opaque3dChunkMultipass<M, PASS>>>,
     mut chunk_instances_queued_this_iteration_scratch_space: Local<EntityHashMap<MainEntity>>,

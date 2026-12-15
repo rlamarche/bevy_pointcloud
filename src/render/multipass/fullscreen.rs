@@ -6,11 +6,10 @@ use bevy::{
     ecs::{
         component::Component,
         entity::Entity,
-        error::BevyError,
         schedule::IntoScheduleConfigs,
         system::{Commands, Query, Res},
     },
-    log::warn,
+    log::{error_once, warn},
     render::{
         render_resource::{
             binding_types::{texture_2d, texture_2d_multisampled, uniform_buffer},
@@ -168,8 +167,31 @@ pub fn prepare_fullscreen_bind_groups<M: PointCloudMaterial, const PASS: usize>(
             fullscreen_view_bind_group.bind_group = None;
 
             // then create a new if a texture is available
-            if let Some(ref texture) = visible_nodes_texture.texture {
-                let mut bind_group_entries = Vec::with_capacity(1 + pass_properties.inputs.len());
+            // Inputs from passes that are not prepared for this view (a material bug): skip the
+            // pass instead of panicking.
+            let input_entries = pass_properties
+                .inputs
+                .iter()
+                .map(|input| {
+                    view_multipass_textures
+                        .get(&input.source_pass)
+                        .map(|pass_texture| BindGroupEntry {
+                            binding: input.binding_slot,
+                            resource: pass_texture.texture.default_view.into_binding(),
+                        })
+                })
+                .collect::<Option<Vec<_>>>();
+            if input_entries.is_none() {
+                error_once!(
+                    "Pass {} reads a pass that is not prepared for this view; skipping it",
+                    pass_properties.label
+                );
+            }
+
+            if let (Some(texture), Some(input_entries)) =
+                (visible_nodes_texture.texture.as_ref(), input_entries)
+            {
+                let mut bind_group_entries = Vec::with_capacity(2 + input_entries.len());
 
                 bind_group_entries.push(BindGroupEntry {
                     // keep the same binding index as in geometry passes
@@ -183,21 +205,7 @@ pub fn prepare_fullscreen_bind_groups<M: PointCloudMaterial, const PASS: usize>(
                         .into_binding(),
                 });
 
-                for input in &pass_properties.inputs {
-                    let pass_texture = view_multipass_textures
-                        .get(&input.source_pass)
-                        .ok_or_else(|| {
-                            BevyError::from(format!(
-                                "Pass {} references unexisting pass with name {}",
-                                pass_properties.label, input.source_pass
-                            ))
-                        })
-                        .unwrap();
-                    bind_group_entries.push(BindGroupEntry {
-                        binding: input.binding_slot,
-                        resource: pass_texture.texture.default_view.into_binding(),
-                    });
-                }
+                bind_group_entries.extend(input_entries);
 
                 let bind_group = render_device.create_bind_group(
                     "view_fullscreen_point_cloud_pass",
