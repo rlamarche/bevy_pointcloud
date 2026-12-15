@@ -1,11 +1,9 @@
 mod node;
 mod phase;
-mod prepass_bindings;
 
 use bevy::{
     app::{App, Plugin},
     asset::{embedded_asset, load_embedded_asset, AssetServer, Handle},
-    camera::{Camera, Camera3d},
     core_pipeline::{
         core_3d::CORE_3D_DEPTH_FORMAT,
         prepass::{
@@ -45,20 +43,17 @@ use bevy::{
             *,
         },
         renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice},
-        sync_world::RenderEntity,
         view::{
             ExtractedView, Msaa, RenderVisibilityRanges, RenderVisibleEntities, RetainedViewEntity,
             ViewUniform, ViewUniformOffset, ViewUniforms, VISIBILITY_RANGES_STORAGE_BUFFER_COUNT,
         },
-        Extract, GpuResourceAppExt, Render, RenderApp, RenderDebugFlags, RenderStartup,
-        RenderSystems,
+        GpuResourceAppExt, Render, RenderApp, RenderDebugFlags, RenderStartup, RenderSystems,
     },
     shader::{load_shader_library, Shader, ShaderDefVal},
 };
 use core::any::TypeId;
 pub use node::*;
 pub use phase::*;
-pub use prepass_bindings::*;
 
 use bevy::{
     ecs::{change_detection::Tick, system::SystemChangeTick},
@@ -102,7 +97,6 @@ impl Plugin for PrepassPipelinePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "prepass.wesl");
 
-        load_shader_library!(app, "prepass_bindings.wesl");
         load_shader_library!(app, "prepass_io.wesl");
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -184,71 +178,11 @@ impl Plugin for PrepassPlugin {
                     queue_prepass_material_meshes.in_set(RenderSystems::QueueMeshes),
                 ),
             );
-
-        // #[cfg(feature = "meshlet")]
-        // render_app.add_systems(
-        //     Render,
-        //     prepare_material_meshlet_meshes_prepass
-        //         .in_set(RenderSystems::QueueMeshes)
-        //         .before(queue_material_meshlet_meshes)
-        //         .run_if(resource_exists::<InstanceManager>),
-        // );
     }
 }
 
 #[derive(Resource)]
 struct AnyPrepassPluginLoaded;
-
-// pub fn update_previous_view_data(
-//     mut commands: Commands,
-//     query: Query<(Entity, &Camera, &GlobalTransform), Or<(With<Camera3d>, With<ShadowView>)>>,
-// ) {
-//     for (entity, camera, camera_transform) in &query {
-//         let world_from_view = camera_transform.affine();
-//         let view_from_world = Mat4::from(world_from_view.inverse());
-//         let view_from_clip = camera.clip_from_view().inverse();
-
-//         commands.entity(entity).try_insert(PreviousViewData {
-//             view_from_world,
-//             clip_from_world: camera.clip_from_view() * view_from_world,
-//             clip_from_view: camera.clip_from_view(),
-//             world_from_clip: Mat4::from(world_from_view) * view_from_clip,
-//             view_from_clip,
-//         });
-//     }
-// }
-
-// #[derive(Component, PartialEq, Clone, Default)]
-// pub struct PreviousGlobalTransform(pub Affine3A);
-
-// // #[cfg(not(feature = "meshlet"))]
-// type PreviousMeshFilter = With<PointCloudChunk3d>;
-// // #[cfg(feature = "meshlet")]
-// // type PreviousMeshFilter = Or<(With<Mesh3d>, With<MeshletMesh3d>)>;
-
-// pub fn update_mesh_previous_global_transforms(
-//     mut commands: Commands,
-//     views: Query<&Camera, Or<(With<Camera3d>, With<ShadowView>)>>,
-//     new_meshes: Query<
-//         (Entity, &GlobalTransform),
-//         (PreviousMeshFilter, Without<PreviousGlobalTransform>),
-//     >,
-//     mut meshes: Query<(Ref<GlobalTransform>, &mut PreviousGlobalTransform), PreviousMeshFilter>,
-// ) {
-//     if !views.iter().any(|camera| camera.is_active) {
-//         return;
-//     }
-
-//     for (entity, transform) in &new_meshes {
-//         let new_previous_transform = PreviousGlobalTransform(transform.affine());
-//         commands.entity(entity).try_insert(new_previous_transform);
-//     }
-//     meshes.par_iter_mut().for_each(|(transform, mut previous)| {
-//         if transform.is_changed_after(previous.last_changed()) {
-//             *previous = PreviousGlobalTransform(transform.affine());
-//         }
-//     });
-// }
 
 #[derive(Resource, Clone)]
 pub struct PrepassPipeline {
@@ -708,17 +642,6 @@ impl PrepassPipeline {
 
         bind_group_layouts.insert(2, point_cloud_layout);
 
-        // if splat_key.contains(SplatPipelineKey::IS_OCTREE) {
-        //     bind_group_layouts.insert(
-        //         3,
-        //         self.point_cloud_pipeline
-        //             .point_cloud_octree_visible_nodes_layout
-        //             .clone(),
-        //     );
-        // } else {
-        //     bind_group_layouts.insert(3, self.empty_layout.clone());
-        // }
-
         shader_defs.push(ShaderDefVal::UInt(
             "MATERIAL_BIND_GROUP".into(),
             // the bind group is already added (upper), so minus 1
@@ -831,25 +754,6 @@ impl PrepassPipeline {
             ..default()
         };
         Ok(descriptor)
-    }
-}
-
-// Extract the render phases for the prepass
-pub fn extract_camera_previous_view_data(
-    mut commands: Commands,
-    cameras_3d: Extract<Query<(RenderEntity, &Camera, Option<&PreviousViewData>), With<Camera3d>>>,
-) {
-    for (entity, camera, maybe_previous_view_data) in cameras_3d.iter() {
-        let mut entity = commands
-            .get_entity(entity)
-            .expect("Camera entity wasn't synced.");
-        if camera.is_active {
-            if let Some(previous_view_data) = maybe_previous_view_data {
-                entity.insert(previous_view_data.clone());
-            }
-        } else {
-            entity.remove::<PreviousViewData>();
-        }
     }
 }
 

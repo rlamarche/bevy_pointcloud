@@ -174,15 +174,9 @@ impl Plugin for RenderPointCloudPlugin {
             .init_resource::<RenderPointCloudChunkInstances>()
             .init_resource::<RenderOctreeInstancesIndex>()
             .init_resource::<PreparedPointCloudUniforms>()
-            // unused ?
-            // .init_resource::<SpecializedPointCloudPipelines<PointCloudPipeline>>()
-            .init_resource::<PendingPointCloudPhaseItemQueues>()
             .add_systems(
                 RenderStartup,
-                (
-                    init_point_cloud_pipeline.in_set(PointCloudPipelineSystems),
-                    // init_fallback_bindless_resources,
-                ),
+                init_point_cloud_pipeline.in_set(PointCloudPipelineSystems),
             )
             .add_systems(
                 ExtractSchedule,
