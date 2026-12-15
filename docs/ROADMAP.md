@@ -136,6 +136,12 @@ Needs a GPU runner, so make it an opt-in CI job.
 ## Phase 2 — Correctness fixes
 
 ### B1 · Directional light extraction misses the first frame — P0 · 0.1
+> **Status: not reproduced.** `tests/shadows.rs` renders a static light + point cloud headless and
+> the shadow is there: `clear_all()` (`visibility/light.rs:133`) mutates
+> `CascadesVisiblePointCloudEntities` every frame, so the `Changed` filter is always true and the
+> skipped light is retried. The test is kept as a regression guard; apply the fix below only if that
+> change detection is made precise.
+
 - **Problem.** `extract_lights_visible_point_cloud_chunks` (`src/render/extract.rs:276`) filters on
   `Changed<…>`. When `RenderShadowMapVisibleEntities` does not exist yet on the render light (Bevy's
   `extract_lights` inserts it through deferred commands in the same `ExtractSchedule`, and commands
