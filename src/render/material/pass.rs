@@ -47,12 +47,6 @@ pub struct PassInput {
     pub visibility: ShaderStages,
 }
 
-pub struct PassShader {
-    /// Custom vertex shader handle. If None, uses the default pass vertex pipeline.
-    pub vertex: Option<Handle<Shader>>,
-    pub fragment: Handle<Shader>,
-}
-
 pub struct PassDescriptor<PassId> {
     pub id: PassId,
     pub kind: PassKind,

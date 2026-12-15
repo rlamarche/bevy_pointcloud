@@ -7,7 +7,6 @@ use bevy::{
     platform::collections::HashMap,
     prelude::{Deref, DerefMut},
     render::{
-        camera::PendingQueues,
         render_resource::{
             Extent3d, Texture, TextureDescriptor, TextureDimension, TextureFormat::Rgba8Uint,
             TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
@@ -19,12 +18,6 @@ use bevy::{
 use slotmap::{new_key_type, Key, SlotMap};
 
 use crate::render::PreparedPointCloudUniform;
-
-/// A resource that holds entities that couldn't be specialized and/or queued
-///
-/// See the documentation of [`PendingQueues`] for more information.
-#[derive(Default, Deref, DerefMut, Resource)]
-pub struct PendingPointCloudPhaseItemQueues(pub PendingQueues);
 
 new_key_type! { pub struct OctreeInstanceIndex; }
 
@@ -47,7 +40,6 @@ pub struct RenderOctreeInstancesIndex {
     index: HashMap<Entity, OctreeInstanceIndex>,
 
     max_index: u32,
-    // pub(crate) added: Vec<Entity>,
 }
 
 impl RenderOctreeInstancesIndex {

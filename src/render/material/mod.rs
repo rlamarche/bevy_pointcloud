@@ -318,9 +318,7 @@ impl Plugin for MaterialsPlugin {
                 // End camera
                 .init_gpu_resource::<SpecializedPointCloudMaterialPipelineCache>()
                 .init_gpu_resource::<SpecializedPointCloudPipelines<PointCloudMaterialPipelineSpecializer>>()
-                // .init_gpu_resource::<LightKeyCache>()
                 .init_gpu_resource::<SpecializedShadowMaterialPipelineCache>()
-                // .init_resource::<DrawFunctions<Shadow>>()
                 .init_resource::<RenderPointCloudMaterialInstances>()
                 .allow_ambiguous_resource::<RenderPointCloudMaterialInstances>()
                 .init_resource::<MaterialBindGroupAllocators>()
@@ -380,12 +378,6 @@ impl Plugin for MaterialsPlugin {
             render_app
                 .world_mut()
                 .register_required_components::<ExtractedView, ErasedMaterialPreparedPasses>();
-
-            // TODO: not sure needed for now
-            // render_app
-            //     .world_mut()
-            //     .register_required_components::<ExtractedDirectionalLight,
-            // ErasedViewPreparedPasses>();
         }
     }
 }
@@ -529,19 +521,7 @@ fn add_material_bind_group_allocator<M: PointCloudMaterial>(
     mut bind_group_allocators: ResMut<MaterialBindGroupAllocators>,
 ) {
     bind_group_allocators.add::<M>(&render_device);
-    // do not erase an existing bind group allocator
-    // if !bind_group_allocators.contains_key(&TypeId::of::<M>()) {
-    //     bind_group_allocators.add::<M>(&render_device);
-    // }
 }
-
-// /// A dummy [`AssetId`] that we use as a placeholder whenever a mesh doesn't
-// /// have a material.
-// ///
-// /// See the comments in [`RenderMaterialInstances::mesh_material`] for more
-// /// information.
-// pub(crate) static DUMMY_MESH_MATERIAL: AssetId<StandardMaterial> =
-//     AssetId::<StandardMaterial>::invalid();
 
 /// A [`SystemSet`] that contains all `extract_mesh_materials` systems.
 #[derive(SystemSet, Clone, PartialEq, Eq, Debug, Hash)]
@@ -589,15 +569,6 @@ pub struct DeferredVertexShader;
 #[derive(ShaderLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
 pub struct DeferredFragmentShader;
 
-#[derive(ShaderLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
-pub struct MeshletFragmentShader;
-
-#[derive(ShaderLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
-pub struct MeshletPrepassFragmentShader;
-
-#[derive(ShaderLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
-pub struct MeshletDeferredFragmentShader;
-
 #[derive(DrawFunctionLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
 pub struct MainPassOpaqueDrawFunction;
 #[derive(DrawFunctionLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
@@ -606,9 +577,6 @@ pub struct MainPassAlphaMaskDrawFunction;
 pub struct MainPassTransmissiveDrawFunction;
 #[derive(DrawFunctionLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
 pub struct MainPassTransparentDrawFunction;
-
-#[derive(DrawFunctionLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
-pub struct MultiPassOpaqueDrawFunction;
 
 #[derive(DrawFunctionLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
 pub struct PrepassOpaqueDrawFunction;
