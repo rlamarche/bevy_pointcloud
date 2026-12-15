@@ -275,40 +275,27 @@ impl PointCloudMaterial for SimplePointCloudMaterial {
             StandardPasses::XRayNormalize | StandardPasses::EDLNormalize => Some(PassParams {
                 vertex_shader: ShaderRef::Default,
                 fragment_shader: shader_ref(bevy::asset::embedded_path!("normalize.wesl")),
-                inputs: vec![
-                    PassInput {
-                        source_pass: StandardPasses::Depth.into(),
-                        binding_slot: 10,
+                inputs: {
+                    let input = |source_pass: StandardPasses, binding_slot| PassInput {
+                        source_pass: source_pass.into(),
+                        binding_slot,
                         texture_sample_type:
                             bevy::render::render_resource::TextureSampleType::Float {
                                 filterable: false,
                             },
                         visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-                    },
-                    {
-                        if matches!(pass, StandardPasses::XRayNormalize) {
-                            PassInput {
-                                source_pass: StandardPasses::XRay.into(),
-                                binding_slot: 11,
-                                texture_sample_type:
-                                    bevy::render::render_resource::TextureSampleType::Float {
-                                        filterable: false,
-                                    },
-                                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-                            }
-                        } else {
-                            PassInput {
-                                source_pass: StandardPasses::Attribute.into(),
-                                binding_slot: 11,
-                                texture_sample_type:
-                                    bevy::render::render_resource::TextureSampleType::Float {
-                                        filterable: false,
-                                    },
-                                visibility: ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-                            }
-                        }
-                    },
-                ],
+                    };
+                    if matches!(pass, StandardPasses::XRayNormalize) {
+                        // X-ray normalization does not read the depth pass, which is only
+                        // prepared in multipass mode.
+                        vec![input(StandardPasses::XRay, 11)]
+                    } else {
+                        vec![
+                            input(StandardPasses::Depth, 10),
+                            input(StandardPasses::Attribute, 11),
+                        ]
+                    }
+                },
                 output: PassOutput::MainColorTarget,
                 blend: {
                     if matches!(pass, StandardPasses::XRayNormalize) {

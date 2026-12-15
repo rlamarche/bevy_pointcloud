@@ -260,6 +260,13 @@ transparent path at `queue.rs:331-345`). The point-cloud opaque pass is not orde
   bounded (log them in the diagnostics plugin).
 
 ### B10 · Multipass robustness — P1 · 0.1
+> **Status: first three bullets fixed** (B10a). X-ray without multipass panicked (proven by
+> `tests/multipass.rs`): `XRayNormalize` no longer declares the depth pass it never reads, and a
+> pass reading an unprepared pass is skipped with `error_once!` instead of panicking. Pending
+> queues are per pass (fixed by reading the code, no test: needs a material that is not ready at
+> specialization). Passes 5–9 are chained (`MAX_MATERIAL_PASSES = 10`). Remaining: the silent
+> fullscreen pass without a fragment shader.
+
 - `PendingMultipassMeshMaterialQueues<M>` is keyed by view only and shared by every pass; each pass's
   specialize system calls `prepare_for_new_frame(view)` on it (`render/multipass/mod.rs:635-637`),
   which swaps and clears the queue, so pending entities of other passes are lost → key by `(view, pass)`.
