@@ -71,7 +71,7 @@ A1–A3 touch every file: do them **last** in 0.1, alone.
   closures, duplicate trait bounds); about 190 lines of commented-out code (`render/prepass/mod.rs`
   33, `visibility/light.rs` 19, `render/render_phase/mod.rs` 16, `render/pipeline.rs` 14,
   `render/draw.rs` 12, `render/multipass/mod.rs` 11, `render/extract.rs` 11); root leftovers
-  `bug.log`, `imgui.ini`, `NEXT_STEPS.md` (folded into this file as E1–E6).
+  `bug.log`, `imgui.ini`, `NEXT_STEPS.md` (folded into this file as E1–E6, then deleted).
 - **Proposal.** Fix the warnings; delete commented code (git history keeps it). Code worth keeping
   becomes a roadmap item and a `TODO(ID)`. Remove or gitignore the leftovers.
 - **Acceptance.** `cargo clippy --all-targets --features potree,copc -- -D warnings` is clean;
@@ -212,12 +212,12 @@ Needs a GPU runner, so make it an opt-in CI job.
 - `panic!` on `InvalidGenerationError::Occupied` (`src/server/task.rs:201`) → `error!` and drop the result.
 - Fixed by L1 if L1 lands first; otherwise fix in place.
 
-> **Status: fixed except `load_colors`** (B4a, `fix/batch-1`). Unit tests in `src/loader/las.rs`
+> **Status: done** (B4a, `fix/batch-1`). Unit tests in `src/loader/las.rs`
 > reproduced two bugs: normals in exactly 12 extra bytes were ignored, and `LasLoader` gave
 > colorless points alpha 0. Both are fixed, the normals one in COPC too. The `point.unwrap()` was
 > not reachable in practice (`read_all()?` already validates the bytes; a truncated file is a
 > clean error, kept as a test) but is now `?`. The `Occupied` panic is now an `error!`.
-> Remaining: `load_colors` (L1).
+> `LasAssetLoader` now honors `load_colors` (test `load_colors_false_skips_colors`).
 
 ### B5 · Explicit shadow-pass shader def — P1 · 0.1
 - **Problem.** `prepass.wesl:115` uses `VIEW_PROJECTION_ORTHOGRAPHIC` to detect shadow passes, so
@@ -572,7 +572,7 @@ read the whole hierarchy up front.
 
 ---
 
-## Phase 7 — Eviction and streaming polish (from `NEXT_STEPS.md`)
+## Phase 7 — Eviction and streaming polish (from the former `NEXT_STEPS.md`)
 
 | ID | Item | Prio · Release |
 |---|---|---|
@@ -589,7 +589,12 @@ without its parent. GPU eviction is now leaf-first (no victim with a GPU-residen
 of the chunk being uploaded. Covered by `tests/streaming.rs` (2 MiB: never hidden; 4 MiB: children still uploaded).
 
 Each one is validated by T2 plus the manual `viewer` scenario with tight budgets (64 MiB GPU).
-Not planned: ranked admission of decodes (see the history of `NEXT_STEPS.md`).
+**Not planned: ranked admission of decodes.** `process_chunk_loads` (`src/server/task.rs`) only checks
+"CPU total > `max_cpu_size`" before starting a decode; unlike eviction, it doesn't rank the request
+against resident chunks. Ranking it would need a size estimate before decode (only the hierarchy's
+point count is known), around 50 lines, and couples task dispatch to the eviction queue. The visible
+flicker was not caused by this asymmetry (GPU-side logs explained it), so it's not worth it unless a
+CPU-only load/evict loop shows up in practice.
 
 ---
 

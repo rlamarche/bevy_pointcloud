@@ -250,7 +250,7 @@ fn load_points_as_mesh(
     let header = las_reader.header();
 
     let mut positions = Vec::with_capacity(point_count);
-    let mut maybe_colors = if header.point_format().has_color {
+    let mut maybe_colors = if header.point_format().has_color && settings.load_colors {
         Some(Vec::with_capacity(point_count))
     } else {
         None
@@ -403,6 +403,20 @@ mod tests {
         }
         let mesh = asset_loader_mesh(las_file(true, 8), &settings);
         assert_eq!(normals(&mesh), None, "8 extra bytes can't hold normals");
+    }
+
+    /// `load_colors: false` skips the colors of a file that has some.
+    #[test]
+    fn load_colors_false_skips_colors() {
+        let settings = LasLoaderSettings {
+            load_colors: false,
+            ..Default::default()
+        };
+        let mesh = asset_loader_mesh(las_file(true, 0), &settings);
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+
+        let mesh = asset_loader_mesh(las_file(true, 0), &LasLoaderSettings::default());
+        assert_eq!(colors(&mesh), &vec![[1.0, 0.0, 0.0, 1.0]; 3]);
     }
 
     /// Points without colors are opaque black, as in the COPC and Potree loaders: alpha 0 points
