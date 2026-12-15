@@ -160,7 +160,7 @@ fn run_deferred_prepass_system(
         if let Some(deferred_texture) = &view_prepass_textures.deferred {
             ctx.command_encoder().clear_texture(
                 &deferred_texture.texture.texture,
-                &bevy_render::render_resource::ImageSubresourceRange::default(),
+                &bevy::render::render_resource::ImageSubresourceRange::default(),
             );
         }
     }
@@ -179,11 +179,11 @@ fn run_deferred_prepass_system(
                         not(feature = "webgpu")
                     ))]
                     {
-                        bevy_render::render_resource::RenderPassColorAttachment {
+                        bevy::render::render_resource::RenderPassColorAttachment {
                             view: &deferred_texture.texture.default_view,
                             resolve_target: None,
-                            ops: bevy_render::render_resource::Operations {
-                                load: bevy_render::render_resource::LoadOp::Load,
+                            ops: bevy::render::render_resource::Operations {
+                                load: bevy::render::render_resource::LoadOp::Load,
                                 store: StoreOp::Store,
                             },
                             depth_slice: None,

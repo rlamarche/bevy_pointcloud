@@ -295,6 +295,22 @@ impl PointCloudUniform {
     }
 }
 
+/// Dynamic offsets to bind the point cloud bind groups (`view_point_cloud` and
+/// `view_point_cloud_pass`) with.
+///
+/// Without storage buffers (WebGL2), [`GpuArrayBuffer`] is a batched uniform buffer bound with a
+/// dynamic offset. Each [`PreparedPointCloudUniform::mesh_uniform_buffer`] holds a single
+/// [`MeshUniform`], so that offset is always 0.
+pub(crate) fn point_cloud_bind_group_offsets(
+    render_device: &bevy::render::renderer::RenderDevice,
+) -> &'static [u32] {
+    if render_device.limits().max_storage_buffers_per_shader_stage == 0 {
+        &[0]
+    } else {
+        &[]
+    }
+}
+
 pub struct PreparedPointCloudUniform {
     pub mesh_uniform_buffer: GpuArrayBuffer<MeshUniform>,
     pub point_cloud_uniform_buffer: UniformBuffer<PointCloudUniform>,

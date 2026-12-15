@@ -263,3 +263,12 @@ lto = true
 
 # Strip all debugging information from the binary to slightly reduce file size.
 strip = "debuginfo"
+
+# Better size optimization across the whole crate graph (slower build; `FAST=1 ./build_wasm.sh`
+# overrides it).
+codegen-units = 1
+
+# `wasm-release` inherits the package overrides of `release`, which compile every dependency at
+# `opt-level = 3`: override them back to size optimization, or the wasm grows by a third.
+[profile.wasm-release.package."*"]
+opt-level = "s"

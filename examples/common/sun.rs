@@ -1,4 +1,5 @@
-//! Day/night cycle moving every [`DirectionalLight`] (`Space` toggles the animation).
+//! Day/night cycle moving every [`DirectionalLight`] (`Space` toggles the animation), around a
+//! vertical axis whose orientation (azimuth) can be changed.
 
 use std::f32::consts::PI;
 
@@ -45,6 +46,8 @@ pub struct DayCycle {
     pub speed: f32,
     /// Whether the sun moves.
     pub active: bool,
+    /// Rotation of the sun trajectory around the vertical axis, in degrees (0: default path).
+    pub azimuth: f32,
 }
 
 impl Default for DayCycle {
@@ -54,6 +57,7 @@ impl Default for DayCycle {
             progress: 0.32,
             speed: 0.02,
             active: false,
+            azimuth: 0.0,
         }
     }
 }
@@ -87,6 +91,18 @@ pub fn sun_section(day_cycle: &DayCycle) -> impl Scene {
                     day_cycle.progress = change.value;
                 })
             })
+            --
+            @slider(
+                "Azimuth (°)",
+                -180.0,
+                180.0,
+                day_cycle.azimuth,
+                1.0,
+                0,
+                |change: On<ValueChange<f32>>, mut day_cycle: ResMut<DayCycle>| {
+                    day_cycle.azimuth = change.value;
+                }
+            )
             --
             @slider(
                 "Speed",
@@ -137,9 +153,10 @@ fn apply_day_cycle(
     let angle = day_cycle.progress * 2.0 * PI;
     let sun_height = angle.sin();
 
+    let azimuth = Quat::from_rotation_y(day_cycle.azimuth.to_radians());
     for (mut transform, mut light) in &mut lights {
-        // East -> West trajectory.
-        transform.rotation = Quat::from_rotation_x(-angle);
+        // East -> West trajectory, turned around the vertical axis by the azimuth.
+        transform.rotation = azimuth * Quat::from_rotation_x(-angle);
 
         if sun_height > 0.0 {
             light.illuminance = sun_height * light_consts::lux::AMBIENT_DAYLIGHT;

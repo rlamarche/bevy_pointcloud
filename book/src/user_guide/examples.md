@@ -52,7 +52,16 @@ XWayland unless `--wayland` is passed.
 ### Web build
 
 `./build_wasm.sh viewer` builds the viewer for WebGPU into `wasm/` (needs a nightly toolchain,
-`wasm-bindgen` and `wasm-opt`). On the web, the cloud comes from the `?url=` query parameter of the
+`wasm-bindgen` and `wasm-opt`). Options, as environment variables:
+
+- `BACKEND=webgl2` builds for WebGL2 instead of WebGPU;
+- `OUT_DIR=<dir>` changes the output directory (default `wasm`);
+- `FAST=1` skips LTO and `wasm-opt` for quick iterations (much bigger wasm, not for deployment).
+
+```bash
+BACKEND=webgl2 OUT_DIR=wasm/webgl2 FAST=1 ./build_wasm.sh viewer
+```
+ On the web, the cloud comes from the `?url=` query parameter of the
 page. The page must be cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Embedder-Policy: require-corp`, see `wasm/serve.js`) and the data server must allow
 CORS and HTTP range requests.

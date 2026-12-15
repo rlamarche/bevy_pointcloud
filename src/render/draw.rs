@@ -28,7 +28,7 @@ use bevy::{
 };
 
 use crate::render::{
-    prepass::skins_use_uniform_buffers, render_phase::batching::PhaseIndirectParametersBuffers,
+    point_cloud::point_cloud_bind_group_offsets, prepass::skins_use_uniform_buffers, render_phase::batching::PhaseIndirectParametersBuffers,
     RenderPointCloudChunkInstances, RenderPointCloudInstances, RenderPointCloudMaterialInstances,
     ViewPointCloudBindGroups,
 };
@@ -246,6 +246,7 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetPointCloudBindGroup<I
     type Param = (
         SRes<RenderPointCloudChunkInstances>,
         SRes<RenderPointCloudMaterialInstances>,
+        SRes<RenderDevice>,
     );
     type ViewQuery = (Entity, Read<ViewPointCloudBindGroups>);
     type ItemQuery = ();
@@ -254,7 +255,7 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetPointCloudBindGroup<I
         item: &P,
         (view_entity, view_point_cloud_bind_groups): ROQueryItem<'w, '_, Self::ViewQuery>,
         _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
-        (render_point_cloud_chunk_instances, material_instances): SystemParamItem<
+        (render_point_cloud_chunk_instances, material_instances, render_device): SystemParamItem<
             'w,
             '_,
             Self::Param,
@@ -293,7 +294,11 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetPointCloudBindGroup<I
             return RenderCommandResult::Skip;
         };
 
-        pass.set_bind_group(I, bind_group, &[]);
+        pass.set_bind_group(
+            I,
+            bind_group,
+            point_cloud_bind_group_offsets(&render_device),
+        );
         RenderCommandResult::Success
     }
 }
