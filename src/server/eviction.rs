@@ -5,7 +5,7 @@ use bevy::{
     ecs::{
         message::MessageReader,
         resource::Resource,
-        system::{Commands, Query, Res, ResMut},
+        system::{Commands, Local, Query, Res, ResMut},
     },
     log::{trace, warn},
     mesh::{Mesh, Mesh3d},
@@ -224,22 +224,28 @@ fn is_gpu_evictable(
     evictable
 }
 
-/// Node ids of the ancestors of `chunk`, from its parent up to the root (empty for a root or a
-/// flat chunk).
-fn ancestor_node_ids(chunk: &PointCloudChunk, point_cloud: Option<&PointCloud>) -> Vec<NodeId> {
-    let mut ancestors = Vec::new();
+/// Fills `ancestors` with the node ids of the ancestors of `chunk`, from its parent up to the root
+/// (empty for a root or a flat chunk). The caller owns the buffer so it can be reused without
+/// allocating.
+fn ancestor_node_ids(
+    chunk: &PointCloudChunk,
+    point_cloud: Option<&PointCloud>,
+    ancestors: &mut Vec<NodeId>,
+) {
+    ancestors.clear();
     let (PointCloudChunkTopology::OctreeNode(node), Some(octree)) = (
         &chunk.topology,
         point_cloud.and_then(|cloud| cloud.topology.as_octree()),
     ) else {
-        return ancestors;
+        return;
     };
+    // A node at depth `d` has `d` ancestors.
+    ancestors.reserve(node.depth as usize);
     let mut parent = node.parent_id;
     while let Some(id) = parent {
         ancestors.push(id);
         parent = octree.get_node(id).and_then(|node| node.parent_id);
     }
-    ancestors
 }
 
 /// Whether evicting the GPU mesh of `victim` would hide displayed chunks, or the chunk about to be
@@ -290,6 +296,8 @@ pub(crate) fn load_evict_chunk_meshes(
     point_cloud_instances: Res<PointCloudInstances>,
     point_clouds: Res<Assets<PointCloud>>,
     mut commands: Commands,
+    // Reused across candidates and frames: no allocation once it's big enough.
+    mut upload_ancestors: Local<Vec<NodeId>>,
 ) {
     let mut uploaded_this_frame: usize = 0;
 
@@ -309,7 +317,7 @@ pub(crate) fn load_evict_chunk_meshes(
         }
 
         let vertex_buffer_size = chunk.vertex_buffer_size;
-        let upload_ancestors = ancestor_node_ids(chunk, point_clouds.get(key.id));
+        ancestor_node_ids(chunk, point_clouds.get(key.id), &mut upload_ancestors);
 
         // Enforce per-frame upload budget for all chunks after the highest-priority one.
         if uploaded_this_frame > 0
