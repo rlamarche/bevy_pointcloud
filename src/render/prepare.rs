@@ -156,8 +156,7 @@ pub fn prepare_point_cloud_uniforms(
                 });
             }
         };
-
-        // TODO cleanup unused point cloud uniforms (for removed point clouds)
+        // Uniforms of removed point clouds are freed in `update_render_octree_index`.
     }
 }
 

@@ -256,12 +256,16 @@ transparent path at `queue.rs:331-345`). The point-cloud opaque pass is not orde
 `main_transmissive_pass_3d` (`render/mod.rs:240-245`). Fix both or drop transmission support (C1).
 
 ### B9 · Render-world leaks with streaming — P0 · 0.1
-> **Status: first two leaks fixed**, proven by `tests/leaks.rs` (20 spawn/despawn cycles left 21
+> **Status: done.** The first two leaks are fixed, proven by `tests/leaks.rs` (20 spawn/despawn cycles left 21
 > chunk instances and 21 cached bin entries). Chunk instances are freed at
 > `RenderSystems::Cleanup` (`free_despawned_point_cloud_chunk_instances`), not at extraction: the
 > instance of a chunk despawned this frame is still needed by `update_point_cloud_visible_entities`
 > to find its root (freeing it earlier made `prepare.rs` panic with "octree index out of bounds").
-> Remaining: the stale `ViewPointCloudBindGroups` case (third bullet).
+> The third bullet was **not a bug**: the per-cloud uniform buffers are rewritten in place, so
+> the bind group stays valid when `PointCloud3d` is replaced; uniforms and bind groups of despawned
+> clouds are already freed (`update_render_octree_index`, `free_removed_point_cloud_materials`).
+> Proven by `tests/leaks.rs` (`replacing_the_point_cloud_draws_the_new_one`,
+> `despawned_point_clouds_free_their_gpu_state`); the stale TODOs saying otherwise were removed.
 
 - **Problem.**
   - `RenderPointCloudChunkInstances` is inserted into (`render/extract.rs:271`) but never removed from.
@@ -710,7 +714,7 @@ Fixed-size neighbour array instead of `Vec<Vec4>` (`materials/mod.rs:88`).
 | Disposition | TODOs |
 |---|---|
 | **Covered by an item** | `lib.rs:92`, `render/mod.rs:131` → A5 · `pointcloud.wesl:97`, `prepass.wesl:114` → S2 · `prepass.wesl:115` → B5 · `normalize.wesl:110`, `pbr_normalize.wesl:110` → S1 · `functions.wesl:222` → S5 · `simple/mod.rs:376`, `standard/mod.rs:433` → S5 · `pbr_prepass.wesl:145` → C1/S5 (delete) · `las.rs:93` → L2 · `las.rs:260`, `copc/mod.rs:236,292,301` → L1/P1 · `copc/mod.rs:162` → L4 · `server/mod.rs:78` → E4 · `multipass/prepare.rs:166,184`, `fullscreen.rs:134` → MP1 · `material/specializer.rs:107,110` → MP3 · `light/mod.rs:301`, `prepass/mod.rs:1267`, `draw.rs:161`, `render/mod.rs:248` → C2 · `light/phase.rs:217`, `light.rs:177`, `extract.rs:75,219`, `prepare.rs:68`, `check.rs:299`, `batching.rs:63`, `resources.rs:45` → X3 · `components.rs:169,175`, `check.rs:70`, `light.rs:84`, `server/mod.rs:299` → X4 · `materials/mod.rs:88` → X5 · `material/prepare.rs:369` → LI1 · `standard/mod.rs:203` → P2 |
-| **Investigate as a bug (P1, new ticket each)** | `render/prepare.rs:650` (a child can be visible when its ancestors are not) · `render/prepare.rs:160` (misplaced TODO: cleanup already happens in `extract.rs:55-62`; delete it, real leaks are in B9) · `render/mod.rs:201` (maybe a double free) · `material/specialization.rs:75,145` · `lib.rs:375` (mesh handle not ready yet) · `extract.rs:175` (default asset id) · `server/task.rs:214` (cleanup loaders) · `server/task.rs:530` (fallback when the plugin is missing) · `prepass/phase.rs:58` (batch per point cloud because of the uniform) · `material/prepare.rs:552` (`Changed` filter vs `RemovedComponents`) |
+| **Investigate as a bug (P1, new ticket each)** | `render/prepare.rs:650` (a child can be visible when its ancestors are not) · ~~`render/prepare.rs:160`~~ and ~~`render/mod.rs:201`~~ (done in B9: no leak, no double free; TODOs removed) · `material/specialization.rs:75,145` · `lib.rs:375` (mesh handle not ready yet) · `extract.rs:175` (default asset id) · `server/task.rs:214` (cleanup loaders) · `server/task.rs:530` (fallback when the plugin is missing) · `prepass/phase.rs:58` (batch per point cloud because of the uniform) · `material/prepare.rs:552` (`Changed` filter vs `RemovedComponents`) |
 | **Answer, then delete** | `render/components.rs:70` · `pipeline.rs:246` · `prepass/mod.rs:688` · `material/mod.rs:384` · `light/mod.rs:546` · `check.rs:193` · `light.rs:270` · `simple.wesl:121`, `pbr.wesl:207` (already guarded by `WEIGHTED_SPLATS_ENABLED`) · `visibility/budget.rs:3` · `components.rs:217` |
 | **Blocked upstream, keep with link** | `prepass/node.rs:253` (bevyengine/bevy#9710) · `render_phase/mod.rs:322` (gfx-rs/wgpu#7974) |
 

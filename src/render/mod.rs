@@ -193,8 +193,6 @@ impl Plugin for RenderPointCloudPlugin {
                     update_render_octree_index
                         .in_set(PointCloudExtractionSystems::ExtractVisiblePointCloudChunks)
                         .after(extract_cameras),
-                    // TODO: remove if effectively done in free_removed_point_cloud_materials
-                    // free_removed_point_cloud_uniforms,
                 ),
             )
             .add_systems(
