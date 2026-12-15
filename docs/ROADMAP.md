@@ -136,8 +136,10 @@ Needs a GPU runner, so make it an opt-in CI job.
 ## Phase 2 — Correctness fixes
 
 ### B1 · Directional light extraction misses the first frame — P0 · 0.1
-> **Status: not reproduced.** `tests/shadows.rs` renders a static light + point cloud headless and
-> the shadow is there: `clear_all()` (`visibility/light.rs:133`) mutates
+> **Status: not reproduced** (flat clouds). `tests/shadows.rs::first_frame_has_point_cloud_shadow`
+> captures every frame: frame 1 is black for everything (Bevy meshes included), and from frame 2
+> on the point cloud is always drawn with its shadow. Still to check with a server-loaded octree
+> cloud. Why the static light works: `clear_all()` (`visibility/light.rs:133`) mutates
 > `CascadesVisiblePointCloudEntities` every frame, so the `Changed` filter is always true and the
 > skipped light is retried. The test is kept as a regression guard; apply the fix below only if that
 > change detection is made precise.

@@ -34,6 +34,13 @@ const MAX_READBACK_FRAMES: u32 = 8;
 #[derive(Resource, Default)]
 struct LastCapture(Option<Image>);
 
+/// Every frame captured by [`HeadlessRender::capture_frames`], tagged with its frame number.
+#[derive(Resource, Default)]
+struct FrameCaptures(Vec<(u32, Image)>);
+
+#[derive(Component)]
+struct FrameTag(u32);
+
 pub struct HeadlessRender {
     sub_apps: SubApps,
     target: Handle<Image>,
@@ -58,7 +65,8 @@ impl HeadlessRender {
                 })
                 .disable::<WinitPlugin>(),
         )
-        .init_resource::<LastCapture>();
+        .init_resource::<LastCapture>()
+        .init_resource::<FrameCaptures>();
 
         let mut image =
             Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
@@ -120,6 +128,37 @@ impl HeadlessRender {
             }
         }
         panic!("screenshot readback did not complete within {MAX_READBACK_FRAMES} frames");
+    }
+
+    /// Runs `frames` frames and captures **each** of them; returns `(frame number, image)` pairs in
+    /// frame order. Frame numbers start at 1 for the app's first update.
+    pub fn capture_frames(&mut self, frames: u32) -> Vec<(u32, Image)> {
+        self.world_mut().resource_mut::<FrameCaptures>().0.clear();
+        for _ in 0..frames {
+            let target = self.target.clone();
+            let tag = self.frame + 1;
+            self.world_mut()
+                .spawn((Screenshot::image(target), FrameTag(tag)))
+                .observe(
+                    |captured: On<ScreenshotCaptured>,
+                     tags: Query<&FrameTag>,
+                     mut captures: ResMut<FrameCaptures>| {
+                        let tag = tags.get(captured.entity).map_or(0, |t| t.0);
+                        captures.0.push((tag, captured.image.clone()));
+                    },
+                );
+            self.update();
+        }
+        // Let the last readbacks come back.
+        for _ in 0..MAX_READBACK_FRAMES {
+            if self.world_mut().resource::<FrameCaptures>().0.len() as u32 >= frames {
+                break;
+            }
+            self.update();
+        }
+        let mut captures = std::mem::take(&mut self.world_mut().resource_mut::<FrameCaptures>().0);
+        captures.sort_by_key(|(frame, _)| *frame);
+        captures
     }
 
     /// Captures one frame after another until `ready` accepts one, for at most `max_frames`
