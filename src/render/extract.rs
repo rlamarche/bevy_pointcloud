@@ -215,7 +215,14 @@ pub fn extract_pointcloud_chunk_instances(
         >,
     >,
     chunks: Extract<Res<Assets<PointCloudChunk>>>,
+    mut removed_chunks: Extract<RemovedComponents<PointCloudChunk3d>>,
 ) {
+    // Despawned chunks are forgotten at the end of the frame, see
+    // [`free_despawned_point_cloud_chunk_instances`].
+    if removed_chunks.read().count() > 0 {
+        render_point_cloud_chunk_instances.has_removed_chunks = true;
+    }
+
     // TODO: most fields are invariant, consider extract only new items.
     // TODO: and remove non visible instances on the next iteration (because we need the instance to
     // remove it from the phase when looking up for the root entity).

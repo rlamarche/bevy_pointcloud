@@ -231,6 +231,7 @@ impl Plugin for RenderPointCloudPlugin {
                         .after(bevy::pbr::check_views_need_specialization)
                         .before(RenderSystems::Specialize),
                     mark_visible_nodes_texture_not_changed.in_set(RenderSystems::PrepareBindGroups),
+                    free_despawned_point_cloud_chunk_instances.in_set(RenderSystems::Cleanup),
                 ),
             )
             .add_systems(

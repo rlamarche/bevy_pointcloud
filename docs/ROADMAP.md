@@ -71,6 +71,8 @@ A1–A3 touch every file: do them **last** in 0.1, alone.
 
 ### F4 · TODO triage — P1 · 0.1
 - **Problem.** 71 TODOs, many stale ("is this needed?").
+- **Scope.** TODOs copied verbatim from Bevy with the code are **out of scope**: leave them (or
+  delete them with the copied code, see C1). Check Bevy's source before touching a TODO.
 - **Proposal.** Apply the disposition table in [Appendix A](#appendix-a--todo-disposition). Every
   remaining TODO uses the `TODO(<roadmap ID or #issue>): …` format; add a CI grep that rejects
   bare `TODO`.
@@ -235,6 +237,13 @@ transparent path at `queue.rs:331-345`). The point-cloud opaque pass is not orde
 `main_transmissive_pass_3d` (`render/mod.rs:240-245`). Fix both or drop transmission support (C1).
 
 ### B9 · Render-world leaks with streaming — P0 · 0.1
+> **Status: first two leaks fixed**, proven by `tests/leaks.rs` (20 spawn/despawn cycles left 21
+> chunk instances and 21 cached bin entries). Chunk instances are freed at
+> `RenderSystems::Cleanup` (`free_despawned_point_cloud_chunk_instances`), not at extraction: the
+> instance of a chunk despawned this frame is still needed by `update_point_cloud_visible_entities`
+> to find its root (freeing it earlier made `prepare.rs` panic with "octree index out of bounds").
+> Remaining: the stale `ViewPointCloudBindGroups` case (third bullet).
+
 - **Problem.**
   - `RenderPointCloudChunkInstances` is inserted into (`render/extract.rs:271`) but never removed from.
     Every chunk ever streamed or evicted (despawned at `server/eviction.rs:511`) stays forever.

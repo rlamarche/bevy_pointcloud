@@ -2,8 +2,9 @@ use bevy::{
     asset::{AssetId, Handle},
     camera::{primitives::Aabb, visibility::RenderLayers},
     ecs::{
-        entity::{Entity, EntityHashMap},
+        entity::{Entities, Entity, EntityHashMap},
         resource::Resource,
+        system::ResMut,
     },
     math::{Affine2, Affine3Ext, Vec4},
     mesh::Mesh,
@@ -180,6 +181,26 @@ impl From<SplatPipelineKey> for u64 {
 pub struct RenderPointCloudChunkInstances {
     #[deref]
     pub entities: EntityHashMap<RenderPointCloudChunkInstance>,
+    /// Set during extraction when chunks were despawned this frame.
+    pub(crate) has_removed_chunks: bool,
+}
+
+/// Forgets the instances of despawned chunks (the streaming server despawns evicted chunks all
+/// the time, so they would pile up otherwise).
+///
+/// Runs at the end of the frame: during the frame the instance of a chunk despawned this frame is
+/// still needed, to find its root point cloud when removing it from the views' visible chunks
+/// ([`update_point_cloud_visible_entities`](crate::render::update_point_cloud_visible_entities)).
+/// Its render entity is already despawned by then (entity generations make a recycled id count as
+/// a different entity).
+pub fn free_despawned_point_cloud_chunk_instances(
+    mut instances: ResMut<RenderPointCloudChunkInstances>,
+    entities: &Entities,
+) {
+    if !std::mem::take(&mut instances.has_removed_chunks) {
+        return;
+    }
+    instances.retain(|entity, _| entities.contains(*entity));
 }
 
 /// CPU data that the render world keeps for each entity, when *not* using GPU

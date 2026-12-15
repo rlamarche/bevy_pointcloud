@@ -14,16 +14,17 @@
 use std::path::PathBuf;
 
 use bevy::{
-    app::SubApps,
+    app::{AppLabel, SubApps},
     asset::RenderAssetUsages,
     camera::{primitives::Aabb, RenderTarget},
     mesh::PrimitiveTopology,
     prelude::*,
     render::{
+        pipelined_rendering::PipelinedRenderingPlugin,
         render_resource::{PollType, TextureFormat},
         renderer::RenderDevice,
         view::screenshot::{Screenshot, ScreenshotCaptured},
-        RenderPlugin,
+        RenderApp, RenderPlugin,
     },
     window::ExitCondition,
     winit::WinitPlugin,
@@ -65,7 +66,10 @@ impl HeadlessRender {
                     synchronous_pipeline_compilation: true,
                     ..default()
                 })
-                .disable::<WinitPlugin>(),
+                .disable::<WinitPlugin>()
+                // Render in the same thread and frame as the main world, so the render world can
+                // be inspected and frames stay in lockstep.
+                .disable::<PipelinedRenderingPlugin>(),
         )
         .init_resource::<LastCapture>()
         .init_resource::<FrameCaptures>();
@@ -90,6 +94,14 @@ impl HeadlessRender {
 
     pub fn world_mut(&mut self) -> &mut World {
         self.sub_apps.main.world_mut()
+    }
+
+    pub fn render_world_mut(&mut self) -> &mut World {
+        self.sub_apps
+            .sub_apps
+            .get_mut(&RenderApp.intern())
+            .expect("render sub app")
+            .world_mut()
     }
 
     /// Runs one frame and waits for the GPU to finish it.
