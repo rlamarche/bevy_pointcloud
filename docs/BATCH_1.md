@@ -12,7 +12,7 @@ the commit message (`fix(B1): …`).
 | Item | State | Proof | Commit |
 |---|---|---|---|
 | F1 | done | `cargo hack check --each-feature --lib` (19/19) | `4d099c9` |
-| B1 | **not reproduced**: frame 1 is black for the whole scene, frame 2 has the shadows; not worth fixing as is | `tests/shadows.rs` (kept as a guard) | `5f139d7`, `c869022` |
+| B1 | fixed: a light spawned after the cloud was drawn got its point cloud shadow one frame late (not visible at startup: frame 1 is black for everything) | `tests/shadows.rs::light_spawned_after_the_cloud_shadows_on_its_first_frame` | `5f139d7`, `c869022` + next |
 | B7 | done (regression from the Bevy 0.20 migration) | `tests/oit.rs` fails without the fix | `c52d5a8` |
 | B9 | done: 2 leaks fixed; the 3rd case (stale `ViewPointCloudBindGroups`) proven not to be a bug | `tests/leaks.rs` (21 → 1 entries after 20 cycles; replacement drawn; GPU state freed) | `67800f7` + next |
 | B10a | done | `tests/multipass.rs` (x-ray without multipass panicked) | `7f3a7a9` |
