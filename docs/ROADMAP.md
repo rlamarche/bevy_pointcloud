@@ -550,6 +550,11 @@ read the whole hierarchy up front.
 | E5 | Track byte totals inside `EvictionQueue`; remove `PointCloudServerTotalSize` / `PointCloudCpuServerTotalSize` (public API change) | P1 · 0.1 |
 | E6 | A single eviction pass for GPU+CPU with one predicate; one `debug!` summary line per frame and budget | P2 · 0.2 · depends on E5 |
 
+**Fixed (found while testing, `fix/batch-1`):** under a tight GPU budget (2 MiB on the lion), getting close made the
+whole cloud vanish: `load_evict_chunk_meshes` GPU-evicted the root to upload a heavier child, which can't be drawn
+without its parent. GPU eviction is now leaf-first (no victim with a GPU-resident child) and never takes an ancestor
+of the chunk being uploaded. Covered by `tests/streaming.rs` (2 MiB: never hidden; 4 MiB: children still uploaded).
+
 Each one is validated by T2 plus the manual `viewer` scenario with tight budgets (64 MiB GPU).
 Not planned: ranked admission of decodes (see the history of `NEXT_STEPS.md`).
 
