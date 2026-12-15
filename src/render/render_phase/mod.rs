@@ -424,6 +424,12 @@ where
         self.chunk_items.is_empty()
     }
 
+    /// Number of entities with a cached bin key (diagnostics: must stay bounded by the number of
+    /// queued chunk entities).
+    pub fn cached_entity_count(&self) -> usize {
+        self.cached_entity_bin_keys.len()
+    }
+
     pub fn prepare_for_new_frame(&mut self) {
         self.batch_sets.clear();
     }
@@ -432,13 +438,15 @@ where
     ///
     /// If doing so makes the bin empty, this method removes the bin as well.
     pub fn remove(&mut self, entity: Entity, main_entity: MainEntity) {
-        let Some(cached_binned_entity) = self
-            .cached_entity_bin_keys
-            .get_mut(&main_entity)
-            .and_then(|cache| cache.remove(&entity))
-        else {
+        let Some(cache) = self.cached_entity_bin_keys.get_mut(&main_entity) else {
             return;
         };
+        let Some(cached_binned_entity) = cache.remove(&entity) else {
+            return;
+        };
+        if cache.is_empty() {
+            self.cached_entity_bin_keys.remove(&main_entity);
+        }
 
         if let Some(ref cached_bin_key) = cached_binned_entity.cached_bin_key {
             remove_entity_from_bin(cached_bin_key, &mut self.chunk_items);
