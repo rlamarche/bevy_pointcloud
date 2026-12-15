@@ -3,7 +3,7 @@
 //!
 //! Run with: `cargo run --example ssao --features copc -- [file.copc.laz]`
 //! (defaults to `assets/pointclouds/lion_takanawa.copc.laz`, which has no vegetation class: use a
-//! classified LiDAR file to see both clouds)
+//! classified `LiDAR` file to see both clouds)
 //!
 //! Controls: orbit (left), pan (right), zoom (wheel), `H`: hide the panel.
 

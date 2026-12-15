@@ -22,6 +22,7 @@ use bevy::{
 };
 
 mod components;
+mod load_tasks;
 #[cfg(feature = "server")]
 mod loader;
 mod materials;
@@ -35,6 +36,7 @@ mod view_settings;
 mod visibility;
 
 pub use components::*;
+pub use load_tasks::*;
 #[cfg(feature = "server")]
 pub use loader::*;
 pub use materials::*;

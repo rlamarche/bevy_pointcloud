@@ -1,22 +1,16 @@
-use std::any::TypeId;
-
 use bevy::{
-    core_pipeline::prepass::MotionVectorPrepass,
     ecs::{
         entity::Entity,
-        query::{Has, ROQueryItem},
+        query::ROQueryItem,
         system::{
             lifetimeless::{Read, SRes},
             SystemParamItem,
         },
     },
     log::warn,
-    pbr::{MeshBindGroups, MeshMorphBindGroupKey, MorphIndices, RenderMeshInstances, SkinUniforms},
     render::{
         batching::gpu_preprocessing::{IndirectParametersIndexed, IndirectParametersNonIndexed},
-        mesh::{
-            allocator::MeshAllocator, MeshMetadataFallbackBuffer, RenderMesh, RenderMeshBufferInfo,
-        },
+        mesh::{allocator::MeshAllocator, RenderMesh, RenderMeshBufferInfo},
         render_asset::RenderAssets,
         render_phase::{
             CachedRenderPipelinePhaseItem, PhaseItem, PhaseItemExtraIndex, RenderCommand,
@@ -28,9 +22,9 @@ use bevy::{
 };
 
 use crate::render::{
-    point_cloud::point_cloud_bind_group_offsets, prepass::skins_use_uniform_buffers, render_phase::batching::PhaseIndirectParametersBuffers,
-    RenderPointCloudChunkInstances, RenderPointCloudInstances, RenderPointCloudMaterialInstances,
-    ViewPointCloudBindGroups,
+    point_cloud::point_cloud_bind_group_offsets,
+    render_phase::batching::PhaseIndirectParametersBuffers, RenderPointCloudChunkInstances,
+    RenderPointCloudInstances, RenderPointCloudMaterialInstances, ViewPointCloudBindGroups,
 };
 
 /// A [`RenderCommand`] that sets the pipeline for the [`CachedRenderPipelinePhaseItem`].
@@ -57,187 +51,6 @@ impl<P: CachedRenderPipelinePhaseItem> RenderCommand<P> for MySetItemPipeline {
         } else {
             RenderCommandResult::Skip
         }
-    }
-}
-
-/// Same as [`bevy::pbr::SetMeshBindGroup`] but use root point cloud mesh.
-pub struct SetMeshBindGroup<const I: usize>;
-impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMeshBindGroup<I> {
-    type Param = (
-        SRes<RenderDevice>,
-        SRes<MeshBindGroups>,
-        SRes<RenderPointCloudChunkInstances>,
-        SRes<RenderMeshInstances>,
-        SRes<SkinUniforms>,
-        SRes<MorphIndices>,
-        SRes<MeshAllocator>,
-        SRes<MeshMetadataFallbackBuffer>,
-    );
-    type ViewQuery = Has<MotionVectorPrepass>;
-    type ItemQuery = ();
-
-    #[inline]
-    fn render<'w>(
-        item: &P,
-        has_motion_vector_prepass: bool,
-        _item_query: Option<()>,
-        (
-            render_device,
-            bind_groups,
-            render_point_cloud_chunk_instances,
-            mesh_instances,
-            skin_uniforms,
-            morph_indices,
-            mesh_allocator,
-            metadata_fallback_buffer,
-        ): SystemParamItem<'w, '_, Self::Param>,
-        pass: &mut TrackedRenderPass<'w>,
-    ) -> RenderCommandResult {
-        let bind_groups = bind_groups.into_inner();
-        let mesh_instances = mesh_instances.into_inner();
-        let skin_uniforms = skin_uniforms.into_inner();
-        let morph_indices = morph_indices.into_inner();
-
-        let Some(chunk_instance) = render_point_cloud_chunk_instances.get(&item.entity()) else {
-            warn!(
-                "render_point_cloud_chunk_instance missing 1 for entity {:?} main {:?}",
-                item.entity(),
-                item.main_entity()
-            );
-            return RenderCommandResult::Skip;
-        };
-
-        let entity = &chunk_instance.root_entity;
-
-        // get mesh instance from the root
-        let Some(mesh_asset_id) = mesh_instances.mesh_asset_id(chunk_instance.root_entity) else {
-            return RenderCommandResult::Success;
-        };
-
-        let mesh_slabs = mesh_allocator.mesh_slabs(&mesh_asset_id);
-        let metadata_slab_id = mesh_slabs
-            .and_then(|slabs| slabs.metadata_slab_id)
-            .unwrap_or(metadata_fallback_buffer.slab_id);
-        let skins_use_uniform_buffers = skins_use_uniform_buffers(&render_device.limits());
-
-        let current_skin_byte_offset = skin_uniforms.skin_byte_offset(*entity);
-
-        // Determine which morph bind group key we need, if any. If the platform
-        // doesn't support storage buffers, there's a separate bind group per
-        // mesh. Otherwise, if the platform does support storage buffers,
-        // there's one bind group per morph target displacement slab (managed by
-        // the mesh allocator).
-        let (current_morph_index, prev_morph_index, morph_bind_group_key);
-        match *morph_indices {
-            MorphIndices::Uniform {
-                ref current,
-                ref prev,
-            } => {
-                current_morph_index = current.get(entity);
-                prev_morph_index = prev.get(entity);
-                morph_bind_group_key = if current_morph_index.is_some() {
-                    MeshMorphBindGroupKey::Uniform(mesh_asset_id)
-                } else {
-                    MeshMorphBindGroupKey::NoMorphTargets
-                };
-            }
-            MorphIndices::Storage { .. } => {
-                current_morph_index = None;
-                prev_morph_index = None;
-                morph_bind_group_key = match mesh_allocator
-                    .mesh_slabs(&mesh_asset_id)
-                    .and_then(|mesh_slabs| mesh_slabs.morph_target_slab_id)
-                {
-                    Some(morph_target_slab_id) => {
-                        MeshMorphBindGroupKey::Storage((metadata_slab_id, morph_target_slab_id))
-                    }
-                    None => MeshMorphBindGroupKey::NoMorphTargets,
-                };
-            }
-        };
-
-        let is_skinned = current_skin_byte_offset.is_some();
-
-        // TODO: make this public in Bevy ?
-        // let lightmap_slab_index = lightmaps
-        //     .render_lightmaps
-        //     .get(entity)
-        //     .map(|render_lightmap| render_lightmap.slab_index);
-
-        let Some(mesh_phase_bind_groups) = (match *bind_groups {
-            MeshBindGroups::CpuPreprocessing(ref mesh_phase_bind_groups) => {
-                Some(mesh_phase_bind_groups)
-            }
-            MeshBindGroups::GpuPreprocessing(ref mesh_phase_bind_groups) => {
-                mesh_phase_bind_groups.get(&TypeId::of::<P>())
-            }
-        }) else {
-            // This is harmless if e.g. we're rendering the `Shadow` phase and
-            // there weren't any shadows.
-            return RenderCommandResult::Success;
-        };
-
-        let Some(bind_group) = mesh_phase_bind_groups.get(
-            metadata_slab_id,
-            // lightmap_slab_index,
-            None,
-            is_skinned,
-            morph_bind_group_key,
-            has_motion_vector_prepass,
-        ) else {
-            warn!(
-                "The MeshBindGroups resource wasn't set in the render phase. \
-            It should be set by the prepare_mesh_bind_group system.\n\
-            This is a bevy bug! Please open an issue."
-            );
-            return RenderCommandResult::Failure(
-                "The MeshBindGroups resource wasn't set in the render phase. \
-                It should be set by the prepare_mesh_bind_group system.\n\
-                This is a bevy bug! Please open an issue.",
-            );
-        };
-
-        let mut dynamic_offsets: [u32; 5] = Default::default();
-        let mut offset_count = 0;
-        if let PhaseItemExtraIndex::DynamicOffset(dynamic_offset) = item.extra_index() {
-            dynamic_offsets[offset_count] = dynamic_offset;
-            offset_count += 1;
-        }
-        if skins_use_uniform_buffers {
-            if let Some(current_skin_index) = current_skin_byte_offset {
-                dynamic_offsets[offset_count] = current_skin_index.byte_offset;
-                offset_count += 1;
-            }
-            if let Some(current_morph_index) = current_morph_index {
-                dynamic_offsets[offset_count] = current_morph_index.index;
-                offset_count += 1;
-            }
-        }
-
-        // Attach motion vectors if needed.
-        if skins_use_uniform_buffers && has_motion_vector_prepass {
-            // Attach the previous skin index for motion vector computation.
-            if let Some(current_skin_byte_offset) = current_skin_byte_offset {
-                dynamic_offsets[offset_count] = current_skin_byte_offset.byte_offset;
-                offset_count += 1;
-            }
-
-            // Attach the previous morph index for motion vector computation. If
-            // there isn't one, just use zero as the shader will ignore it.
-            if current_morph_index.is_some() {
-                match prev_morph_index {
-                    Some(prev_morph_index) => {
-                        dynamic_offsets[offset_count] = prev_morph_index.index;
-                    }
-                    None => dynamic_offsets[offset_count] = 0,
-                }
-                offset_count += 1;
-            }
-        }
-
-        pass.set_bind_group(I, bind_group, &dynamic_offsets[0..offset_count]);
-
-        RenderCommandResult::Success
     }
 }
 
@@ -302,31 +115,6 @@ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetPointCloudBindGroup<I
         RenderCommandResult::Success
     }
 }
-
-// pub struct SetVisibleNodesTexture<const I: usize>;
-// impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetVisibleNodesTexture<I> {
-//     type Param = SRes<RenderPointCloudChunkInstances>;
-//     type ViewQuery = Read<ViewPointCloudBindGroups>;
-//     type ItemQuery = ();
-
-//     fn render<'w>(
-//         item: &P,
-//         view_point_cloud_bind_group: ROQueryItem<'w, '_, Self::ViewQuery>,
-//         _entity: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
-//         render_point_cloud_chunk_instances: SystemParamItem<'w, '_, Self::Param>,
-//         pass: &mut TrackedRenderPass<'w>,
-//     ) -> RenderCommandResult {
-//         let Some(chunk_instance) = render_point_cloud_chunk_instances.get(&item.entity()) else {
-//             return RenderCommandResult::Skip;
-//         };
-
-//         if matches!(chunk_instance.topology, PointCloudTopologyKind::Octree) {
-//             pass.set_bind_group(I, &view_point_cloud_bind_group.bind_group, &[]);
-//         }
-
-//         RenderCommandResult::Success
-//     }
-// }
 
 pub struct DrawPointCloudInstanced;
 

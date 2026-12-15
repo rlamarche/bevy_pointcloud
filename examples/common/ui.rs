@@ -267,7 +267,7 @@ pub fn slider<M: 'static>(
     value: f32,
     step: f32,
     precision: i32,
-    observer: impl IntoObserverSystem<ValueChange<f32>, M> + Clone + Send + Sync,
+    observer: impl IntoObserverSystem<ValueChange<f32>, M> + Clone + Sync,
 ) -> impl Scene {
     label_row(
         title,
@@ -289,7 +289,7 @@ pub fn slider<M: 'static>(
 pub fn checkbox<M: 'static>(
     title: &str,
     checked: bool,
-    observer: impl IntoObserverSystem<ValueChange<bool>, M> + Clone + Send + Sync,
+    observer: impl IntoObserverSystem<ValueChange<bool>, M> + Clone + Sync,
 ) -> impl Scene {
     bsn! {
         @FeathersCheckbox {
@@ -304,7 +304,7 @@ pub fn checkbox<M: 'static>(
 /// A push button.
 pub fn button<M: 'static>(
     title: &str,
-    observer: impl IntoObserverSystem<Activate, M> + Clone + Send + Sync,
+    observer: impl IntoObserverSystem<Activate, M> + Clone + Sync,
 ) -> impl Scene {
     bsn! {
         @FeathersButton {

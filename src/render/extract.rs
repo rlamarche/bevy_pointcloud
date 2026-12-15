@@ -14,7 +14,9 @@ use bevy::{
         hierarchy::ChildOf,
         lifecycle::RemovedComponents,
         query::{Changed, Has, Or, With, Without},
+        system::Commands,
         system::{Local, Query, Res, ResMut},
+        world::EntityWorldMut,
     },
     light::{
         CascadeShadowConfig, Cascades, DirectionalLight, NotShadowReceiver, SpotLight, SunDisk,
@@ -215,7 +217,14 @@ pub fn extract_pointcloud_chunk_instances(
         >,
     >,
     chunks: Extract<Res<Assets<PointCloudChunk>>>,
+    mut removed_chunks: Extract<RemovedComponents<PointCloudChunk3d>>,
 ) {
+    // Despawned chunks are forgotten at the end of the frame, see
+    // [`free_despawned_point_cloud_chunk_instances`].
+    if removed_chunks.read().count() > 0 {
+        render_point_cloud_chunk_instances.has_removed_chunks = true;
+    }
+
     // TODO: most fields are invariant, consider extract only new items.
     // TODO: and remove non visible instances on the next iteration (because we need the instance to
     // remove it from the phase when looking up for the root entity).
@@ -274,6 +283,12 @@ pub fn extract_pointcloud_chunk_instances(
     }
 }
 
+/// Adds the point cloud chunks visible from each directional light cascade to the light's
+/// shadow map visible entities.
+///
+/// Bevy's `extract_lights` takes these components and reinserts them with a command, creating
+/// them on the light's first frame. So this system runs after it and writes with an entity
+/// command, applied after Bevy's: the chunks are there from the light's first frame on.
 pub fn extract_lights_visible_point_cloud_chunks(
     directional_lights: Extract<
         Query<
@@ -305,12 +320,13 @@ pub fn extract_lights_visible_point_cloud_chunks(
         >,
     >,
     visibility_extraction_system_param: VisibilityExtractionSystemParam,
-    mut existing_render_shadow_map_visible_entities: Query<(
-        &mut RenderExtractedShadowMapVisibleEntities,
-        &mut RenderShadowMapVisibleEntities,
-    )>,
+    mut commands: Commands,
 ) {
     let mapper = &visibility_extraction_system_param.mapper;
+    let render_entity_of = |main_entity: Entity| match mapper.get(main_entity) {
+        Ok(render_entity) => **render_entity,
+        Err(_) => Entity::PLACEHOLDER,
+    };
 
     for (
         main_entity,
@@ -321,40 +337,65 @@ pub fn extract_lights_visible_point_cloud_chunks(
         view_visibility,
     ) in &directional_lights
     {
-        if !view_visibility.get() {
+        if !view_visibility.get() || !directional_light.shadow_maps_enabled {
             continue;
         }
 
-        if directional_light.shadow_maps_enabled {
-            let Ok((
-                mut existing_extracted_shadow_map_visible_entities,
-                mut existing_shadow_map_visible_entities,
-            )) = existing_render_shadow_map_visible_entities.get_mut(entity)
-            else {
-                // It happens on the first loop only because the resource is not yet populated with
-                // shadow maps.
-                continue;
-            };
+        // The visible chunks of each cascade.
+        let mut subviews: Vec<(RetainedViewEntity, Vec<(Entity, MainEntity)>)> = Vec::new();
+        for (main_auxiliary_entity, visible_mesh_entities_list) in visible_entities.entities.iter()
+        {
+            for subview_index in 0..(cascade_config.bounds.len() as u32) {
+                let retained_view_entity = RetainedViewEntity {
+                    main_entity: MainEntity::from(main_entity),
+                    auxiliary_entity: (*main_auxiliary_entity != Entity::PLACEHOLDER)
+                        .then_some(MainEntity::from(*main_auxiliary_entity)),
+                    subview_index,
+                };
+                let mut chunks = Vec::new();
+                if let Some((visible_flat_chunk_entities, visible_octree_chunk_entities)) =
+                    visible_mesh_entities_list.get(subview_index as usize)
+                {
+                    chunks.extend(visible_flat_chunk_entities.entities.keys().map(
+                        |&main_entity| {
+                            (render_entity_of(main_entity), MainEntity::from(main_entity))
+                        },
+                    ));
+                    chunks.extend(
+                        visible_octree_chunk_entities
+                            .entities
+                            .values()
+                            .flat_map(|visible_point_cloud_entity| {
+                                visible_point_cloud_entity.node_entities.iter()
+                            })
+                            // Extract only chunks whose mesh is loaded in GPU memory.
+                            .filter(|node| node.mesh_asset_id.is_some())
+                            .filter_map(|node| {
+                                let main_entity = node.entity?;
+                                Some((render_entity_of(main_entity), MainEntity::from(main_entity)))
+                            }),
+                    );
+                }
+                subviews.push((retained_view_entity, chunks));
+            }
+        }
 
-            // Calculate the added and removed entities for each cascade.
-            for (main_auxiliary_entity, visible_mesh_entities_list) in
-                visible_entities.entities.iter()
-            {
-                for subview_index in 0..(cascade_config.bounds.len() as u32) {
-                    let retained_view_entity = RetainedViewEntity {
-                        main_entity: MainEntity::from(main_entity),
-                        auxiliary_entity: (*main_auxiliary_entity != Entity::PLACEHOLDER)
-                            .then_some(MainEntity::from(*main_auxiliary_entity)),
-                        subview_index,
-                    };
-
-                    existing_shadow_map_visible_entities
-                        .subviews
-                        .entry(retained_view_entity)
-                        .or_default();
-
-                    // Extract the visible CPU culled entities to the list.
-                    let extracted_entities = &mut existing_extracted_shadow_map_visible_entities
+        commands
+            .entity(entity)
+            .queue(move |mut light: EntityWorldMut| {
+                let Some(mut visible) = light.get_mut::<RenderShadowMapVisibleEntities>() else {
+                    return;
+                };
+                for (retained_view_entity, _) in &subviews {
+                    visible.subviews.entry(*retained_view_entity).or_default();
+                }
+                let Some(mut extracted) =
+                    light.get_mut::<RenderExtractedShadowMapVisibleEntities>()
+                else {
+                    return;
+                };
+                for (retained_view_entity, chunks) in subviews {
+                    let entities = &mut extracted
                         .subviews
                         .entry(retained_view_entity)
                         .or_default()
@@ -362,46 +403,10 @@ pub fn extract_lights_visible_point_cloud_chunks(
                         .entry(TypeId::of::<PointCloudChunk3d>())
                         .or_default()
                         .entities;
-                    extracted_entities.clear();
-                    let Some((visible_flat_chunk_entities, visible_octree_chunk_entities)) =
-                        visible_mesh_entities_list.get(subview_index as usize)
-                    else {
-                        continue;
-                    };
-                    extracted_entities.extend(
-                        visible_flat_chunk_entities.entities.iter().flat_map(
-                            |(&main_entity, _)| {
-                                let render_entity = match mapper.get(main_entity) {
-                                    Ok(render_entity) => **render_entity,
-                                    Err(_) => Entity::PLACEHOLDER,
-                                };
-                                Some((render_entity, MainEntity::from(main_entity)))
-                            },
-                        ),
-                    );
-                    extracted_entities.extend(
-                        visible_octree_chunk_entities.entities.iter().flat_map(
-                            |(_, visible_point_cloud_entity)| {
-                                // get all node entities which have an associated entity
-                                visible_point_cloud_entity
-                                    .node_entities
-                                    .iter()
-                                    // Extract only chunks whose mesh is loaded in GPU memory.
-                                    .filter(|node| node.mesh_asset_id.is_some())
-                                    .flat_map(|node| {
-                                        let main_entity = node.entity?;
-                                        let render_entity = match mapper.get(main_entity) {
-                                            Ok(render_entity) => **render_entity,
-                                            Err(_) => Entity::PLACEHOLDER,
-                                        };
-                                        Some((render_entity, MainEntity::from(main_entity)))
-                                    })
-                            },
-                        ),
-                    );
+                    entities.clear();
+                    entities.extend(chunks);
                 }
-            }
-        }
+            });
     }
 }
 
@@ -441,20 +446,3 @@ fn mesh_flags_from_components(
 
     mesh_flags
 }
-
-// /// Free allocated buffers & bindgroups for removed point clouds
-// pub fn free_removed_point_cloud_uniforms(
-//     mut removed_items: Extract<RemovedComponents<PointCloud3d>>,
-//     mut prepared_point_cloud_uniforms: ResMut<PreparedPointCloudUniforms>,
-//     mut view_point_clouds_bind_groups: Query<&mut ViewPointCloudBindGroups>,
-// ) {
-//     for entity in removed_items.read() {
-//         let main_entity = MainEntity::from(entity);
-//         for mut view_point_cloud_bind_groups in &mut view_point_clouds_bind_groups {
-//             for (_, bind_groups) in view_point_cloud_bind_groups.bind_groups.iter_mut() {
-//                 bind_groups.remove(&main_entity);
-//             }
-//         }
-//         prepared_point_cloud_uniforms.remove(&main_entity);
-//     }
-// }

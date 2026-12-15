@@ -174,15 +174,9 @@ impl Plugin for RenderPointCloudPlugin {
             .init_resource::<RenderPointCloudChunkInstances>()
             .init_resource::<RenderOctreeInstancesIndex>()
             .init_resource::<PreparedPointCloudUniforms>()
-            // unused ?
-            // .init_resource::<SpecializedPointCloudPipelines<PointCloudPipeline>>()
-            .init_resource::<PendingPointCloudPhaseItemQueues>()
             .add_systems(
                 RenderStartup,
-                (
-                    init_point_cloud_pipeline.in_set(PointCloudPipelineSystems),
-                    // init_fallback_bindless_resources,
-                ),
+                init_point_cloud_pipeline.in_set(PointCloudPipelineSystems),
             )
             .add_systems(
                 ExtractSchedule,
@@ -191,15 +185,14 @@ impl Plugin for RenderPointCloudPlugin {
                     extract_camera_prepass_phase,
                     extract_pointcloud_instances
                         .in_set(PointCloudExtractionSystems::ExtractPointClouds),
-                    extract_pointcloud_chunk_instances.in_set(PointCloudExtractionSystems::ExtractPointClouds), //.after(extract_meshes_for_cpu_building),
+                    extract_pointcloud_chunk_instances
+                        .in_set(PointCloudExtractionSystems::ExtractPointClouds), //.after(extract_meshes_for_cpu_building),
                     extract_lights_visible_point_cloud_chunks
                         .in_set(PointCloudExtractionSystems::ExtractPointClouds)
-                        .before(extract_lights),
+                        .after(extract_lights),
                     update_render_octree_index
                         .in_set(PointCloudExtractionSystems::ExtractVisiblePointCloudChunks)
                         .after(extract_cameras),
-                    // TODO: remove if effectively done in free_removed_point_cloud_materials
-                    // free_removed_point_cloud_uniforms,
                 ),
             )
             .add_systems(
@@ -230,6 +223,7 @@ impl Plugin for RenderPointCloudPlugin {
                         .after(bevy::pbr::check_views_need_specialization)
                         .before(RenderSystems::Specialize),
                     mark_visible_nodes_texture_not_changed.in_set(RenderSystems::PrepareBindGroups),
+                    free_despawned_point_cloud_chunk_instances.in_set(RenderSystems::Cleanup),
                 ),
             )
             .add_systems(

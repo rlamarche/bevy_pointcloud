@@ -319,21 +319,5 @@ pub(super) fn initialize_material_shaders<M: PointCloudMaterial>(
         M::deferred_fragment_shader(),
     );
 
-    // #[cfg(feature = "meshlet")]
-    // {
-    //     add_shader(
-    //         MeshletFragmentShader.intern(),
-    //         M::meshlet_mesh_fragment_shader(),
-    //     );
-    //     add_shader(
-    //         MeshletPrepassFragmentShader.intern(),
-    //         M::meshlet_mesh_prepass_fragment_shader(),
-    //     );
-    //     add_shader(
-    //         MeshletDeferredFragmentShader.intern(),
-    //         M::meshlet_mesh_deferred_fragment_shader(),
-    //     );
-    // }
-
     shaders
 }

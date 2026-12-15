@@ -5,7 +5,7 @@ use bevy::{
     ecs::{
         message::MessageReader,
         resource::Resource,
-        system::{Commands, Query, Res, ResMut},
+        system::{Commands, Local, Query, Res, ResMut},
     },
     log::{trace, warn},
     mesh::{Mesh, Mesh3d},
@@ -15,9 +15,9 @@ use ordered_float::OrderedFloat;
 
 use crate::{
     CascadesVisiblePointCloudEntities, CpuEvictionQueue, GpuEvictionQueue, GpuUploadQueue,
-    NodeEvictionPriority, NodeUploadPriority, PointCloud, PointCloudChunk, PointCloudChunkKey,
-    PointCloudInstances, PointCloudLoadTasks, PointCloudServer, PointCloudServerSettings,
-    ServerPointClouds, VisiblePointCloudOctreeEntities,
+    NodeEvictionPriority, NodeId, NodeUploadPriority, PointCloud, PointCloudChunk,
+    PointCloudChunkKey, PointCloudChunkTopology, PointCloudInstances, PointCloudLoadTasks,
+    PointCloudServer, PointCloudServerSettings, ServerPointClouds, VisiblePointCloudOctreeEntities,
 };
 
 /// Tracks total bytes of GPU-resident chunk vertex buffers across all server-managed chunks.
@@ -224,6 +224,66 @@ fn is_gpu_evictable(
     evictable
 }
 
+/// Fills `ancestors` with the node ids of the ancestors of `chunk`, from its parent up to the root
+/// (empty for a root or a flat chunk). The caller owns the buffer so it can be reused without
+/// allocating.
+fn ancestor_node_ids(
+    chunk: &PointCloudChunk,
+    point_cloud: Option<&PointCloud>,
+    ancestors: &mut Vec<NodeId>,
+) {
+    ancestors.clear();
+    let (PointCloudChunkTopology::OctreeNode(node), Some(octree)) = (
+        &chunk.topology,
+        point_cloud.and_then(|cloud| cloud.topology.as_octree()),
+    ) else {
+        return;
+    };
+    // A node at depth `d` has `d` ancestors.
+    ancestors.reserve(node.depth as usize);
+    let mut parent = node.parent_id;
+    while let Some(id) = parent {
+        ancestors.push(id);
+        parent = octree.get_node(id).and_then(|node| node.parent_id);
+    }
+}
+
+/// Whether evicting the GPU mesh of `victim` would hide displayed chunks, or the chunk about to be
+/// uploaded: a chunk is only drawn when its parent is drawn, so GPU eviction is leaf-first (no
+/// GPU-resident child) and never takes an ancestor of `upload` (it would be uploaded for nothing,
+/// and the whole branch would disappear).
+fn is_needed_for_display(
+    victim: &PointCloudChunkKey,
+    upload: &PointCloudChunkKey,
+    upload_ancestors: &[NodeId],
+    point_clouds: &Assets<PointCloud>,
+    chunks: &Assets<PointCloudChunk>,
+) -> bool {
+    let Some(PointCloudChunkTopology::OctreeNode(node)) =
+        chunks.get(victim.chunk_id).map(|chunk| &chunk.topology)
+    else {
+        return false;
+    };
+    if victim.id == upload.id && upload_ancestors.contains(&node.node_id) {
+        return true;
+    }
+    let Some(octree_node) = point_clouds
+        .get(victim.id)
+        .and_then(|cloud| cloud.topology.as_octree())
+        .and_then(|octree| octree.get_node(node.node_id).map(|n| (octree, n)))
+    else {
+        return false;
+    };
+    let (octree, octree_node) = octree_node;
+    octree_node.children_mask.iter_one_bits().any(|i| {
+        octree
+            .get_node(octree_node.children[i as usize])
+            .and_then(|child| child.chunk_handle.as_ref())
+            .and_then(|handle| chunks.get(handle))
+            .is_some_and(|child| child.mesh_handle.is_some())
+    })
+}
+
 /// Uploads ready meshes for managed chunks within global and per-frame GPU budgets,
 /// evicting lower-priority resident chunks when necessary.
 pub(crate) fn load_evict_chunk_meshes(
@@ -234,7 +294,10 @@ pub(crate) fn load_evict_chunk_meshes(
     mut gpu_upload_queue: ResMut<GpuUploadQueue>,
     mut gpu_eviction_queue: ResMut<GpuEvictionQueue>,
     point_cloud_instances: Res<PointCloudInstances>,
+    point_clouds: Res<Assets<PointCloud>>,
     mut commands: Commands,
+    // Reused across candidates and frames: no allocation once it's big enough.
+    mut upload_ancestors: Local<Vec<NodeId>>,
 ) {
     let mut uploaded_this_frame: usize = 0;
 
@@ -254,6 +317,7 @@ pub(crate) fn load_evict_chunk_meshes(
         }
 
         let vertex_buffer_size = chunk.vertex_buffer_size;
+        ancestor_node_ids(chunk, point_clouds.get(key.id), &mut upload_ancestors);
 
         // Enforce per-frame upload budget for all chunks after the highest-priority one.
         if uploaded_this_frame > 0
@@ -280,8 +344,15 @@ pub(crate) fn load_evict_chunk_meshes(
             > settings.max_size
         {
             let Some((evict_key, eviction_priority)) =
-                gpu_eviction_queue.pop_first_evictable(|_, eviction_priority| {
+                gpu_eviction_queue.pop_first_evictable(|victim, eviction_priority| {
                     is_gpu_evictable(eviction_priority, &upload_priority, &settings)
+                        && !is_needed_for_display(
+                            victim,
+                            &key,
+                            &upload_ancestors,
+                            &point_clouds,
+                            &point_cloud_chunks,
+                        )
                 })
             else {
                 break;

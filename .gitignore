@@ -33,3 +33,7 @@ Cargo.lock
 
 # Local experiments (not part of the crate)
 /scratch
+
+# Local logs and tool state
+bug.log
+imgui.ini
