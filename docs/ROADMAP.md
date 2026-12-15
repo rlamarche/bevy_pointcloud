@@ -58,6 +58,14 @@ A1–A3 touch every file: do them **last** in 0.1, alone.
   rustfmt options, run `cargo +nightly fmt` in CI and build on stable.
 - **Acceptance.** CI green on `main`; toolchain choice documented in README.
 
+> **Status: workflow written, not run yet** (`fix/batch-1`, `.github/workflows/ci.yml`). Jobs: fmt,
+> clippy `-D warnings` (all targets, `potree,copc`), `cargo hack check --each-feature --lib`, lib
+> tests, headless render tests (`tests/`) on Mesa lavapipe, wasm32 check (webgl2). Every command
+> passes locally; the render-tests job is the uncertain one (software Vulkan). **Toolchain: stable.**
+> `rust-toolchain.toml` was dropped and the nightly-only rustfmt options are commented out (stable
+> `cargo fmt` changes nothing). `tests/streaming.rs` skips when its unversioned COPC file is
+> missing. Remaining: see it green on GitHub, webgpu wasm check, `mdbook build`, README note.
+
 ### F3 · Hygiene sweep — P1 · 0.1
 - **Problem.** About 10 clippy warnings in `examples/common` (clone on Copy, `#[allow]`, redundant
   closures, duplicate trait bounds); about 190 lines of commented-out code (`render/prepass/mod.rs`
@@ -68,6 +76,10 @@ A1–A3 touch every file: do them **last** in 0.1, alone.
   becomes a roadmap item and a `TODO(ID)`. Remove or gitignore the leftovers.
 - **Acceptance.** `cargo clippy --all-targets --features potree,copc -- -D warnings` is clean;
   `grep -rnE '^\s*//\s*(let |use |fn |\.|\})' src` gives no meaningful hits.
+
+> **Status: warnings and leftovers done** (F3a, `fix/batch-1`): clippy `-D warnings` is clean on
+> all targets; `bug.log` and `imgui.ini` are gitignored. Commented-out code is removed only in the
+> files C1a touched; the rest remains (with C1).
 
 ### F4 · TODO triage — P1 · 0.1
 - **Problem.** 71 TODOs, many stale ("is this needed?").
@@ -317,6 +329,15 @@ transparent path at `queue.rs:331-345`). The point-cloud opaque pass is not orde
 ## Phase 3 — Render core: dead Bevy-derived code, duplication, per-frame cost
 
 ### C1 · Prune copied Bevy mechanisms — P1 · 0.1
+
+> **Status: C1a done** (`fix/batch-1`): the "Uncompiled / unused files", "Meshlets" and
+> "Previous-view extraction" rows, `SetMeshBindGroup`, and from "Misc. unused items"
+> `PendingPointCloudPhaseItemQueues`, `PassShader`, `MultiPassOpaqueDrawFunction`; unused WESL
+> helpers in `functions.wesl`. Correction: `prepass_bindings.wesl` was not imported by our shaders
+> (they import Bevy's `bevy_pbr::render::prepass_bindings`). Commented-out code removed in those
+> files, except blocks tied to a TODO handled elsewhere (lightmaps, uniforms freeing,
+> `early_deferred_prepass`). Remaining: every other row (they need decisions and tests).
+
 Large parts of `src/render/` (`prepass/mod.rs` 1787 lines, `render_phase/`, `deferred/`, `draw.rs`,
 `pipeline.rs`, `light/`, `multipass/`) were adapted from `bevy_pbr`. Reachability, from the audit:
 

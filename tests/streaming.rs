@@ -96,6 +96,15 @@ fn settle(app: &mut HeadlessRender, min: u32, max: u32) {
     }
 }
 
+/// The lion isn't versioned (`assets/pointclouds` is ignored): skip, loudly, when it's missing.
+fn lion_is_missing() -> bool {
+    let missing = !std::path::Path::new(LION).exists();
+    if missing {
+        eprintln!("SKIPPED: {LION} is missing");
+    }
+    missing
+}
+
 /// One step of the approach.
 struct Step {
     coverage: f32,
@@ -219,6 +228,9 @@ fn assert_never_hidden(steps: &[Step]) {
 /// ancestor of the chunk to upload.
 #[test]
 fn tight_gpu_budget_never_hides_the_cloud() {
+    if lion_is_missing() {
+        return;
+    }
     let steps = approach_biggest_child(2, "streaming_2mib");
     assert_never_hidden(&steps);
 }
@@ -227,6 +239,9 @@ fn tight_gpu_budget_never_hides_the_cloud() {
 /// evicted for each other) when getting closer.
 #[test]
 fn gpu_budget_with_room_uploads_children() {
+    if lion_is_missing() {
+        return;
+    }
     let steps = approach_biggest_child(4, "streaming_4mib");
     assert_never_hidden(&steps);
     let last = steps.last().unwrap();
