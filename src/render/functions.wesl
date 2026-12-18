@@ -12,6 +12,12 @@ fn clamp_point_size(point_size: f32, min: f32, max: f32) -> f32 {
     return clamp(point_size, min, checked_max);
 }
 
+// An orthographic view (an orthographic camera or a directional light shadow cascade) has no
+// perspective divide: its pixels per world unit do not depend on the view depth.
+fn is_orthographic() -> bool {
+    return view.clip_from_view[3].w == 1.0;
+}
+
 /// Computes the final World-Space quad size for a point configured in Screen-Space (pixel) units.
 fn compute_screen_space_point_size(
     view_position: vec3<f32>,
@@ -20,7 +26,8 @@ fn compute_screen_space_point_size(
     max_point_size_px: f32,
 ) -> f32 {
     let f = view.clip_from_view[1][1];
-    let proj_factor = -0.5 * view.viewport[3] * f / view_position.z;
+    let depth = select(-view_position.z, 1.0, is_orthographic());
+    let proj_factor = 0.5 * view.viewport[3] * f / depth;
     var radius_screen = (point_size_px / min(view.viewport[2], view.viewport[3])) * proj_factor;
 
     radius_screen = clamp(radius_screen, min_point_size_px, max_point_size_px);
@@ -34,7 +41,7 @@ fn compute_world_space_point_size(
     min_point_size_px: f32,
     max_point_size_px: f32,
 ) -> f32 {
-    let depth = max(abs(view_position.z), 0.0001);
+    let depth = select(max(abs(view_position.z), 0.0001), 1.0, is_orthographic());
     let proj_factor = (view.viewport.w * view.clip_from_view[1][1]) / (2.0 * depth);
 
     // Prevent division by zero since select() evaluates both sides
