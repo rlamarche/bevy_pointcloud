@@ -1,11 +1,14 @@
-//! Streaming a COPC file in an app that only renders on demand, like a desktop tool.
+//! Streaming a COPC file or a Potree octree in an app that only renders on demand, like a desktop tool.
 //!
 //! With `WinitSettings::desktop_app()`, Bevy runs a frame only on input (or every 5 s). The point
 //! cloud server wakes the app when a chunk is loaded and requests the frames it needs, so the cloud
 //! refines completely without touching the mouse; then the frame counter stops.
 //!
 //! Run with: `cargo run --example desktop_reactive --features copc -- [file.copc.laz]`
-//! (defaults to `assets/pointclouds/lion_takanawa.copc.laz`)
+//! (defaults to `assets/pointclouds/lion_takanawa.copc.laz`, which only has 9 nodes)
+//!
+//! With a deeper octree, from a Potree 2 directory:
+//! `cargo run --example desktop_reactive --features copc,potree -- assets/potree/heidentor`
 //!
 //! Controls: orbit (left), pan (right), zoom (wheel), `B`: node bounds, `H`: hide the panel.
 
@@ -80,7 +83,7 @@ fn setup(
 
     commands.spawn((
         Name::new(path.to_owned()),
-        PointCloud3d(point_cloud_server.load::<CopcLoader<_>>(FileSource::open(path)?)),
+        PointCloud3d(load(path, &point_cloud_server)?),
         PointCloudMaterial3d(materials.add(SimplePointCloudMaterial::default())),
         SplatSettings {
             radius: Some(0.5),
@@ -96,6 +99,17 @@ fn setup(
     ));
 
     Ok(())
+}
+
+fn load(path: &str, server: &PointCloudServer) -> Result<Handle<PointCloud>> {
+    #[cfg(feature = "potree")]
+    if std::path::Path::new(path).is_dir() {
+        use bevy_pointcloud::potree::{PotreeAssetSource, PotreeLoader};
+
+        let source = PotreeAssetSource::<FileSource>::from_path(path)?;
+        return Ok(server.load::<PotreeLoader<_>>(source));
+    }
+    Ok(server.load::<CopcLoader<_>>(FileSource::open(path)?))
 }
 
 fn setup_ui(mut commands: Commands) {

@@ -29,7 +29,7 @@ camera on loaded clouds, the visible octree node bounds (`B`) and a streaming st
 | `las` | LAS/COPC through the asset server with normals, lit/unlit materials, shadows. | `las`; `pointclouds/lion_takanawa_normals_curvature.copc.laz` |
 | `transmissive` | Transmission and screen-space reflections (deferred rendering). | `las`; `pointclouds/lion_takanawa.copc.laz` |
 | `copc` | Streaming a COPC file: level of detail, coloring, memory budgets. | `copc`; optional path argument |
-| `desktop_reactive` | Streaming in an app that only renders on demand (`WinitSettings::desktop_app()`). | `copc`; optional path argument |
+| `desktop_reactive` | Streaming in an app that only renders on demand (`WinitSettings::desktop_app()`). | `copc`; optional path argument (+ `potree` for a Potree directory) |
 | `pbr` | Streamed COPC with normals, atmosphere, SSAO, fog, classification filter. | `copc`; optional path argument |
 | `ssao` | Screen-space ambient occlusion, render debug overlays, two clouds split by classification. | `copc`; optional path argument |
 | `potree` | Showcase: Potree streaming with materials, splats, clipping, LOD, sun and statistics. | `potree`; `potree/heidentor` |

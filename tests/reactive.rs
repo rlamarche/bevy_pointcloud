@@ -29,9 +29,9 @@ use bevy::{
 };
 use bevy_pointcloud::{
     ChildIndex, ChunkLoadResult, InsertNodeParams, OctreeHierarchyBuilder, OctreeLoader,
-    OctreeMetadata, PointCloud3d, PointCloudChunk, PointCloudMaterial3d, PointCloudNodeStatus,
-    PointCloudPlugin, PointCloudServer, PointCloudServerSettings, PointCloudStreamingState,
-    PointCloudVisibilitySettings, SimplePointCloudMaterial,
+    OctreeMetadata, PointCloud, PointCloud3d, PointCloudChunk, PointCloudMaterial3d,
+    PointCloudNodeStatus, PointCloudPlugin, PointCloudServer, PointCloudServerSettings,
+    PointCloudStreamingState, PointCloudVisibilitySettings, SimplePointCloudMaterial,
 };
 use common::{HeadlessRender, TestRenderTarget};
 
@@ -186,7 +186,25 @@ struct Reactive {
 
 impl Reactive {
     fn new(source: TestSource, settings: PointCloudServerSettings) -> Self {
-        let mut app = HeadlessRender::new(UVec2::splat(256), |app| {
+        Self::with_cloud(
+            move |server| server.load::<TestLoader>(source.clone()),
+            settings,
+            // Every node, however small.
+            PointCloudVisibilitySettings {
+                min_radius: None,
+                ..default()
+            },
+            256,
+        )
+    }
+
+    fn with_cloud(
+        load: impl Fn(&PointCloudServer) -> Handle<PointCloud> + Send + Sync + 'static,
+        settings: PointCloudServerSettings,
+        visibility: PointCloudVisibilitySettings,
+        size: u32,
+    ) -> Self {
+        let mut app = HeadlessRender::new(UVec2::splat(size), |app| {
             app.add_plugins(PointCloudPlugin {
                 settings,
                 ..default()
@@ -198,16 +216,12 @@ impl Reactive {
                       target: Res<TestRenderTarget>,
                       mut materials: ResMut<Assets<SimplePointCloudMaterial>>| {
                     commands.spawn((
-                        PointCloud3d(server.load::<TestLoader>(source.clone())),
+                        PointCloud3d(load(&server)),
                         PointCloudMaterial3d(materials.add(SimplePointCloudMaterial::default())),
                     ));
                     commands.spawn((
                         Camera3d::default(),
-                        // Every node, however small.
-                        PointCloudVisibilitySettings {
-                            min_radius: None,
-                            ..default()
-                        },
+                        visibility.clone(),
                         target.render_target(),
                         Transform::from_xyz(0.0, 0.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
                     ));
@@ -414,4 +428,173 @@ fn failing_point_cloud_is_not_loading_forever() {
     let _handle = server.load::<Empty>(());
     reactive.pump(1);
     assert!(reactive.state().is_idle());
+}
+
+/// Streaming of a real, deep octree: hierarchy pages loaded on demand, level of detail, evictions.
+///
+/// Uses `assets/potree/heidentor` (not versioned: skipped when missing), or the Potree directory or
+/// COPC file given by the `REACTIVE_CLOUD` environment variable.
+#[cfg(all(feature = "potree", feature = "copc", feature = "file_source"))]
+mod deep_octree {
+    use std::{collections::BTreeSet, path::PathBuf};
+
+    use bevy_pointcloud::{
+        potree::{PotreeAssetSource, PotreeLoader},
+        CopcLoader, FileSource, VisiblePointCloudOctreeEntities,
+    };
+
+    use super::*;
+
+    const MIB: usize = 1024 * 1024;
+
+    fn cloud_path() -> Option<PathBuf> {
+        let path = std::env::var_os("REACTIVE_CLOUD")
+            .map_or_else(|| "assets/potree/heidentor".into(), PathBuf::from);
+        let marker = if path.extension().is_some() {
+            path.clone()
+        } else {
+            path.join("octree.bin")
+        };
+        if !marker.exists() {
+            eprintln!("SKIPPED: {} is missing", path.display());
+            return None;
+        }
+        Some(path)
+    }
+
+    /// Everything streaming can change: nodes of the hierarchy, chunks in CPU and GPU memory.
+    fn snapshot(reactive: &mut Reactive) -> (usize, BTreeSet<String>, BTreeSet<String>) {
+        let world = reactive.app.world_mut();
+        let chunks = world.resource::<Assets<PointCloudChunk>>();
+        let (_, cloud) = world
+            .resource::<Assets<PointCloud>>()
+            .iter()
+            .next()
+            .expect("the point cloud is loaded");
+        let nodes = &cloud.topology.as_octree().expect("an octree").nodes;
+        let (mut cpu, mut gpu) = (BTreeSet::new(), BTreeSet::new());
+        for node in nodes.values() {
+            if let Some(chunk) = node.chunk_handle.as_ref().and_then(|h| chunks.get(h)) {
+                cpu.insert(node.name.to_string());
+                if chunk.mesh_handle.is_some() {
+                    gpu.insert(node.name.to_string());
+                }
+            }
+        }
+        (nodes.len(), cpu, gpu)
+    }
+
+    /// Moves closer and closer, then back. At each step, the app must go to sleep by itself, and
+    /// not too early: rendering continuously afterwards must not change anything.
+    fn fly_through(name: &str, settings: PointCloudServerSettings, expect_blocked: bool) {
+        let Some(path) = cloud_path() else {
+            return;
+        };
+        let mut reactive = Reactive::with_cloud(
+            move |server| {
+                if path.is_dir() {
+                    let source = PotreeAssetSource::<FileSource>::from_path(&path);
+                    server.load::<PotreeLoader<_>>(source.expect("open the Potree directory"))
+                } else {
+                    let source = FileSource::open(&path);
+                    server.load::<CopcLoader<_>>(source.expect("open the COPC file"))
+                }
+            },
+            settings,
+            default(),
+            1024,
+        );
+        reactive.pump(STARTUP_FRAMES);
+        let world = reactive.app.world_mut();
+        let (_, cloud) = world
+            .resource::<Assets<PointCloud>>()
+            .iter()
+            .next()
+            .unwrap();
+        let aabb = cloud.aabb.expect("bounds");
+        let (center, radius) = (Vec3::from(aabb.center), aabb.half_extents.length());
+
+        let mut blocked = false;
+        for (step, distance) in [3.0, 1.5, 0.8, 0.4, 1.5, 3.0].into_iter().enumerate() {
+            let eye = center + Vec3::new(0.6, -0.6, 0.5).normalize() * radius * distance;
+            reactive.move_camera(Transform::from_translation(eye).looking_at(center, Vec3::Z));
+            let start = Instant::now();
+            let frames = reactive.pump(1);
+            let time = start.elapsed().saturating_sub(ASLEEP);
+            let state = reactive.state();
+            let asleep = snapshot(&mut reactive);
+
+            // Longer than the eviction grace period.
+            for _ in 0..60 {
+                reactive.frame();
+                sleep(Duration::from_millis(8));
+            }
+            let after = snapshot(&mut reactive);
+            // Frames that the loop above already ran must not count as requests.
+            reactive.awake.store(false, Ordering::Release);
+
+            let world = reactive.app.world_mut();
+            let visible: usize = world
+                .query::<&VisiblePointCloudOctreeEntities>()
+                .iter(world)
+                .flat_map(|view| view.entities.values())
+                .map(|cloud| cloud.node_entities.len())
+                .sum();
+            println!(
+                "{name} step {step} (distance {distance}): asleep after {frames} frames, {time:.1?}; \
+                 {} nodes, {visible} visible, {} CPU, {} GPU; {state:?}",
+                asleep.0,
+                asleep.1.len(),
+                asleep.2.len(),
+            );
+            assert!(state.is_idle(), "{name} step {step}: {state:?}");
+            if !state.blocked_by_budget {
+                assert_eq!((state.pending_loads, state.pending_uploads), (0, 0));
+            }
+            assert!(
+                asleep == after,
+                "{name} step {step}: asleep too early, more frames changed\n\
+                 nodes {} -> {}\nCPU +{:?} -{:?}\nGPU +{:?} -{:?}",
+                asleep.0,
+                after.0,
+                after.1.difference(&asleep.1).collect::<Vec<_>>(),
+                asleep.1.difference(&after.1).collect::<Vec<_>>(),
+                after.2.difference(&asleep.2).collect::<Vec<_>>(),
+                asleep.2.difference(&after.2).collect::<Vec<_>>(),
+            );
+            blocked |= state.blocked_by_budget;
+        }
+        let clouds = reactive.app.world_mut().resource::<Assets<PointCloud>>();
+        let depth = clouds
+            .iter()
+            .filter_map(|(_, cloud)| cloud.topology.as_octree())
+            .flat_map(|octree| octree.nodes.values().map(|node| node.depth))
+            .max();
+        assert!(depth >= Some(3), "not a deep octree: depth {depth:?}");
+        assert_eq!(blocked, expect_blocked, "{name}: budget reached or not");
+    }
+
+    #[test]
+    fn large_budgets() {
+        fly_through("large", default(), false);
+    }
+
+    #[test]
+    fn small_gpu_budget() {
+        let settings = PointCloudServerSettings {
+            max_size: 16 * MIB,
+            ..default()
+        };
+        fly_through("small GPU", settings, true);
+    }
+
+    #[test]
+    fn small_cpu_budget() {
+        let settings = PointCloudServerSettings {
+            max_size: 16 * MIB,
+            max_cpu_size: 24 * MIB,
+            ..default()
+        };
+        fly_through("small CPU", settings, true);
+    }
 }
