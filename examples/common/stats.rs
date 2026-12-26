@@ -165,6 +165,17 @@ fn latest(store: &DiagnosticsStore, path: &DiagnosticPath) -> Option<f64> {
     store.get(path).and_then(Diagnostic::value)
 }
 
+/// Mean frame time in ms, ignoring the pauses of an app that renders on demand.
+fn frame_time(store: &DiagnosticsStore) -> Option<f64> {
+    const PAUSE_MS: f64 = 250.0;
+    let frames = store.get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)?;
+    let (sum, count) = frames
+        .values()
+        .filter(|ms| **ms > 0.0 && **ms < PAUSE_MS)
+        .fold((0.0, 0), |(sum, count), ms| (sum + ms, count + 1));
+    (count > 0).then(|| sum / f64::from(count))
+}
+
 fn millions(points: f64) -> String {
     if points >= 1e6 {
         format!("{:.2} M", points / 1e6)
@@ -221,12 +232,9 @@ fn update_stats(
                 load_tasks.pending_chunk_loads(),
                 upload_queue.len()
             ),
-            Stat::Fps => match (
-                smoothed(&store, &FrameTimeDiagnosticsPlugin::FPS),
-                smoothed(&store, &FrameTimeDiagnosticsPlugin::FRAME_TIME),
-            ) {
-                (Some(fps), Some(ms)) => format!("FPS: {fps:.0} ({ms:.1} ms)"),
-                _ => "FPS: -".to_string(),
+            Stat::Fps => match frame_time(&store) {
+                Some(ms) => format!("FPS: {:.0} ({ms:.1} ms)", 1000.0 / ms),
+                None => "FPS: -".to_string(),
             },
             Stat::Points => match (visible_points, point_budget) {
                 (Some(points), Some(budget)) => format!(

@@ -4,6 +4,7 @@
 //! - [`controls`]: settings widgets shared by several examples (point size, LOD, EDL…);
 //! - [`framing`]: recenters point clouds and frames the camera once their bounds are known;
 //! - [`gizmos`]: draws the bounds of the visible octree nodes (`B`);
+//! - [`on_demand`]: renders frames only when needed;
 //! - [`stats`]: streaming statistics and memory budgets;
 //! - [`sun`]: day/night cycle (`Space`);
 //! - [`ui`]: settings panel and widgets built on `bevy_feathers`.
@@ -15,6 +16,7 @@ pub mod camera_input;
 pub mod controls;
 pub mod framing;
 pub mod gizmos;
+pub mod on_demand;
 pub mod stats;
 pub mod sun;
 pub mod ui;
@@ -47,6 +49,7 @@ pub mod prelude {
             shadow_lod_sliders,
         },
         framing::{FrameOnLoad, Recenter, ReframeCamera},
+        on_demand::{RenderOnDemand, RenderOnDemandPlugin},
         stats::stats_section,
         sun::{sun_section, DayCycle, SunPlugin},
         ui::{

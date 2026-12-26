@@ -47,6 +47,9 @@ cargo run --example viewer --release --features copc,potree -- path/to/file.copc
 cargo run --example viewer --release --features copc,potree -- https://example.com/heidentor/metadata.json
 ```
 
+The viewer only renders when something changes (input, streaming, animation), on the web too. Uncheck
+*Render on demand* in the panel to render continuously, for instance to measure the frame rate.
+
 On Linux, winit only supports file drag & drop on X11: under Wayland the viewer switches to
 XWayland unless `--wayland` is passed.
 

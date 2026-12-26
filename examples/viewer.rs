@@ -16,6 +16,9 @@
 //! Linux: winit only supports file drag & drop on X11, so under a Wayland session the viewer runs
 //! through `XWayland` unless `--wayland` is given (native Wayland, no drag & drop).
 //!
+//! Frames are only rendered when something changes (input, streaming, animation), unless "Render on
+//! demand" is unchecked.
+//!
 //! The panel also controls the material (unlit or PBR, X-Ray), the sun and its shadows, and a
 //! ground plane whose height is relative to the cloud bounds.
 //!
@@ -42,7 +45,7 @@ use bevy::{
     input_focus::InputFocus,
     prelude::*,
     text::{EditableText, TextEdit},
-    window::PresentMode,
+    window::{PresentMode, RequestRedraw},
 };
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 #[cfg(feature = "potree")]
@@ -289,6 +292,7 @@ fn main() -> AppExit {
             PointCloudPlugin::default(),
             ExamplePlugin,
             SunPlugin { active: false },
+            RenderOnDemandPlugin,
         ))
         .add_choice::<MaterialKind>()
         .add_observer(on_select_material)
@@ -318,6 +322,7 @@ fn main() -> AppExit {
                 fit_ground,
             ),
         )
+        .add_systems(Last, request_frames)
         .run()
 }
 
@@ -466,6 +471,12 @@ fn setup_ui(mut commands: Commands, day_cycle: Res<DayCycle>) {
                 @edl_checkbox(true)
                 --
                 @checkbox("Weighted splats", true, set_weighted_splats)
+                --
+                @checkbox("Render on demand", true,
+                    |change: On<ValueChange<bool>>, mut on_demand: ResMut<RenderOnDemand>| {
+                        on_demand.0 = change.value;
+                    }
+                )
             })
             --
             @section("Ground & shadows", true, bsn_list! {
@@ -896,4 +907,23 @@ fn expire_message(time: Res<Time>, mut timer: ResMut<MessageTimer>, mut commands
     {
         commands.queue(|world: &mut World| hide_message(world));
     }
+}
+
+/// Frames needed by what only the viewer has (see [`RenderOnDemandPlugin`]): messages that expire,
+/// and LAS files, loaded by the asset server, which doesn't wake the app up.
+fn request_frames(
+    timer: Res<MessageTimer>,
+    asset_server: Res<AssetServer>,
+    clouds: Query<&PointCloud3d, With<LoadedCloud>>,
+    mut was_loading: Local<bool>,
+    mut redraw: MessageWriter<RequestRedraw>,
+) {
+    let loading = clouds
+        .iter()
+        .any(|cloud| asset_server.load_state(cloud.0.id()).is_loading());
+    // One more frame when loading ends, to spawn the cloud (its bounds then request the others).
+    if timer.0.is_some() || loading || *was_loading {
+        redraw.write(RequestRedraw);
+    }
+    *was_loading = loading;
 }
