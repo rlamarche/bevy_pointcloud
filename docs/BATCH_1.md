@@ -22,11 +22,11 @@ Merged in `main` (PR #23), except B2: moved to its own branch, `fix/b2-reactive`
 | B4a | done, `load_colors` included | unit tests in `loader/las.rs` (normals at 12 extra bytes, alpha of colorless points, `load_colors`) | `7e12471` + next |
 | F3a | done | clippy `-D warnings` on all targets | `92d694c` |
 | C1a | done | builds, clippy, tests; `viewer`, `ssao`, `shadow_cascades`, `transparency` start without errors | `be0eb0a` |
-| F2 | done: the 6 jobs are green on GitHub. Left: webgpu wasm check, `mdbook build`, README toolchain note | PR #23 checks | `0a776bd` |
+| F2 | done, with the webgpu wasm check, `mdbook build` and the README toolchain note | PR #23 checks | `0a776bd` |
 | B2 | done: finished loads wake the event loop, redraws are requested only while a frame can make progress; failed loads are retried with a growing delay | `tests/reactive.rs`; `desktop_reactive`: complete and drawn after about 20 frames without input, then only the 5 s tick of `desktop_app` | `fix/b2-reactive` |
 
-Wasm: the lib checks for `wasm32-unknown-unknown` (webgl2, stable); the full wasm build of the
-viewer (`build_wasm.sh`) is not tested yet.
+Wasm: the full builds of the viewer (`build_wasm.sh`, WebGPU and WebGL2) work and were tested in
+Chrome.
 
 ## Why these items
 

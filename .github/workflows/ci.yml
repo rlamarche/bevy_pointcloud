@@ -81,3 +81,13 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --lib --target wasm32-unknown-unknown --no-default-features --features las,http_source,potree,copc,webgl2,winit
+      - run: cargo check --lib --target wasm32-unknown-unknown --no-default-features --features las,http_source,potree,copc,webgpu,winit
+
+  book:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.3,mdbook-mermaid@0.17.0
+      - run: mdbook build book

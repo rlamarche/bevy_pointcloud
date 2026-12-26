@@ -58,12 +58,11 @@ A1–A3 touch every file: do them **last** in 0.1, alone.
   rustfmt options, run `cargo +nightly fmt` in CI and build on stable.
 - **Acceptance.** CI green on `main`; toolchain choice documented in README.
 
-> **Status: CI green on GitHub** (PR #23, `.github/workflows/ci.yml`). Jobs: fmt, clippy
-> `-D warnings` (all targets, `potree,copc`), `cargo hack check --each-feature --lib`, lib tests,
-> headless render tests (`tests/`) on Mesa lavapipe, wasm32 check (webgl2). **Toolchain: stable.**
-> `rust-toolchain.toml` was dropped and the nightly-only rustfmt options are commented out (stable
-> `cargo fmt` changes nothing). `tests/streaming.rs` skips when its unversioned COPC file is
-> missing. Remaining: webgpu wasm check, `mdbook build`, README note.
+> **Status: done** (`.github/workflows/ci.yml`). Jobs: fmt, clippy `-D warnings` (all targets,
+> `potree,copc`), `cargo hack check --each-feature --lib`, lib tests, headless render tests
+> (`tests/`) on Mesa lavapipe, wasm32 checks (webgl2 and webgpu), `mdbook build`. **Toolchain:
+> stable**, documented in the README; nightly is only used by `build_wasm.sh`. The tests on real
+> point clouds are skipped on CI: their files aren't versioned.
 
 ### F3 · Hygiene sweep — P1 · 0.1
 - **Problem.** About 10 clippy warnings in `examples/common` (clone on Copy, `#[allow]`, redundant
@@ -582,7 +581,7 @@ read the whole hierarchy up front.
 
 | ID | Item | Prio · Release |
 |---|---|---|
-| E1 | Warn when `point_budget * bytes_per_point > max_size` (bytes/point from the first decoded chunk); document the relation on both settings; lower default `point_budget` for `DirectionalLight` | P1 · 0.1 |
+| E1 | Warn when `point_budget * bytes_per_point > max_size` (bytes/point from the first decoded chunk); document the relation on both settings; lower default `point_budget` for `DirectionalLight` (done: 1 million by default for every view) | P1 · 0.1 |
 | E2 | Trim surplus GPU eviction victims (walk picked victims back and restore the ones not needed), `load_evict_chunk_meshes` | P2 · 0.2, only if flicker remains |
 | E3 | Hysteresis in the visibility traversal: ordering-only bonus for previously visible nodes (`visibility/stack.rs`), exposed as a setting | P2 · 0.2 |
 | E4 | Run `PointCloudServerSystems` after `CheckPointCloudNodesVisibility` (TODO at `server/mod.rs:78`); check it still runs before `AssetEventSystems` | P1 · 0.1 |
