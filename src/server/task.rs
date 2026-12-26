@@ -6,7 +6,7 @@ use bevy::{
         system::{Commands, Res, ResMut},
     },
     log::{debug, error, info, warn},
-    platform::collections::HashMap,
+    platform::{collections::HashMap, time::Instant},
     time::{Real, Time},
 };
 
@@ -93,6 +93,7 @@ pub fn handle_internal_point_cloud_events(
 
                 // update in flight hashset
                 load_tasks.hierarchy_in_flight.remove(&key);
+                load_tasks.record_success(&key);
 
                 let Some(mut point_cloud) = point_clouds.get_mut(id) else {
                     debug!(
@@ -122,8 +123,9 @@ pub fn handle_internal_point_cloud_events(
 
                 // update in flight hashset
                 load_tasks.hierarchy_in_flight.remove(&key);
+                let delay = load_tasks.record_failure(key, Instant::now());
 
-                warn!("An error occured loading sub hierarchy: {:#}", error);
+                warn!("An error occured loading sub hierarchy (next try in {delay:?}): {error:#}");
 
                 if let Some(mut point_cloud) = point_clouds.get_mut(id)
                     && let Some(octree) = point_cloud.topology.as_octree_mut()
@@ -146,6 +148,7 @@ pub fn handle_internal_point_cloud_events(
 
                 // update in flight map, keeping the weight that motivated this load
                 let load_weight = load_tasks.chunk_in_flight.remove(&key);
+                load_tasks.record_success(&key);
 
                 let Some(mut point_cloud) = point_clouds.get_mut(id) else {
                     warn!("No asset found for {:?}, unable to store node data.", id);
@@ -274,8 +277,9 @@ pub fn handle_internal_point_cloud_events(
 
                 // update in flight hashset
                 load_tasks.chunk_in_flight.remove(&key);
+                let delay = load_tasks.record_failure(key, Instant::now());
 
-                warn!("An error occured loading chunk: {:#}", error);
+                warn!("An error occured loading chunk (next try in {delay:?}): {error:#}");
             }
         }
     }
@@ -294,12 +298,15 @@ pub fn process_point_cloud_load_tasks(
     point_cloud_cpu_server_total_size: Res<PointCloudCpuServerTotalSize>,
     settings: Res<PointCloudServerSettings>,
 ) {
+    let now = Instant::now();
+
     // ========== Process hierarchy loads ==========
     process_hierarchy_loads(
         &mut load_tasks,
         &mut point_cloud_assets,
         &mut server,
         settings.max_concurrent_hierarchy_load_task,
+        now,
     );
 
     // ========== Process node loads ==========
@@ -310,6 +317,7 @@ pub fn process_point_cloud_load_tasks(
         settings.max_concurrent_chunks_load_task,
         &point_cloud_cpu_server_total_size,
         &settings,
+        now,
     );
 }
 
@@ -318,6 +326,7 @@ fn process_hierarchy_loads(
     point_cloud_assets: &mut Assets<PointCloud>,
     server: &mut PointCloudServer,
     max_concurrent: usize,
+    now: Instant,
 ) {
     while load_tasks.hierarchy_in_flight.len() < max_concurrent {
         // Pop highest weight task
@@ -331,7 +340,9 @@ fn process_hierarchy_loads(
         };
 
         // Check if this load is not already in processing
-        if load_tasks.hierarchy_in_flight.contains(&key) {
+        if load_tasks.hierarchy_in_flight.contains(&key)
+            || load_tasks.is_waiting_for_retry(&key, now)
+        {
             continue;
         }
 
@@ -386,6 +397,7 @@ fn process_chunk_loads(
     point_cloud_cpu_total_size: &PointCloudCpuServerTotalSize,
     // TODO fallback if plugin not enabled ?
     settings: &PointCloudServerSettings,
+    now: Instant,
 ) {
     // do not decode new chunks into CPU memory if the CPU budget is already exceeded
     if point_cloud_cpu_total_size.total_size > settings.max_cpu_size {
@@ -404,7 +416,9 @@ fn process_chunk_loads(
         };
 
         // Check if this load is not already processed
-        if load_tasks.chunk_in_flight.contains_key(&key) {
+        if load_tasks.chunk_in_flight.contains_key(&key)
+            || load_tasks.is_waiting_for_retry(&key, now)
+        {
             continue;
         }
 

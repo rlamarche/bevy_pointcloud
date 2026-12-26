@@ -54,13 +54,15 @@ unused_qualifications = "warn"
 
 
 [features]
-default = ["las", "server", "file_source", "http_source", "multi_threaded"]
+default = ["las", "server", "file_source", "http_source", "multi_threaded", "winit"]
 dev = ["bevy/dev", "bevy/embedded_watcher"]
 las = ["dep:las", "server"]
 server = ["dep:crossbeam-channel", "dep:priority-queue"]
 file_source = ["dep:async-fs", "server"]
 http_source = ["dep:ehttp", "server"]
 multi_threaded = ["bevy/multi_threaded"]
+# Wakes the winit event loop when a chunk finishes loading (reactive / desktop apps).
+winit = ["bevy/bevy_winit", "bevy/x11"]
 trace = []
 trace_tracy = ["trace", "bevy/trace_tracy"]
 webgl2 = ["bevy/webgl2"]
@@ -120,11 +122,10 @@ features = [
     "bevy_log",
     "bevy_pbr",
     "bevy_render",
-    "bevy_winit",
+    "bevy_window",
     "serialize",
     "std",
     "zstd_rust",
-    "x11",
 ]
 
 [dev-dependencies]
@@ -205,6 +206,11 @@ required-features = ["las"]
 name = "copc"
 path = "examples/copc.rs"
 required-features = ["copc"]
+
+[[example]]
+name = "desktop_reactive"
+path = "examples/desktop_reactive.rs"
+required-features = ["copc", "winit"]
 
 [[example]]
 name = "pbr"

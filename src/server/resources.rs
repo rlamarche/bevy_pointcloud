@@ -57,12 +57,16 @@ impl Ord for NodeUploadPriority {
 #[derive(Resource, Default, Debug)]
 pub struct GpuUploadQueue {
     queue: PriorityQueue<PointCloudChunkKey, NodeUploadPriority>,
+    /// Whether uploads stopped this frame because nothing could be evicted to make room for the
+    /// next chunk (which was popped: an empty queue doesn't mean that nothing is waiting).
+    pub(crate) blocked_by_budget: bool,
 }
 
 impl GpuUploadQueue {
     /// Clears all queued nodes at the start of a new frame/iteration.
     pub fn clear(&mut self) {
         self.queue.clear();
+        self.blocked_by_budget = false;
     }
 
     /// Inserts a node or updates its priority only if the new weight is strictly greater
@@ -162,6 +166,19 @@ impl EvictionQueue {
                 }),
             );
         }
+    }
+
+    /// Whether a chunk left the view less than `grace_period_ms` ago: it isn't stale yet, but it
+    /// will be soon, without anything else changing.
+    pub(crate) fn has_chunk_about_to_be_stale(
+        &self,
+        now_elapsed: u128,
+        grace_period_ms: u128,
+    ) -> bool {
+        self.eviction_queue.iter().any(|(_, Reverse(priority))| {
+            let unseen_ms = now_elapsed.saturating_sub(priority.last_seen_elapsed);
+            unseen_ms > 0 && unseen_ms < grace_period_ms
+        })
     }
 
     /// Pops the highest-priority node to evict, along with its eviction priority metadata.

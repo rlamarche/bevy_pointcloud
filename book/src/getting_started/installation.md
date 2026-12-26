@@ -42,7 +42,7 @@ bevy_pointcloud = { git = "https://github.com/rlamarche/bevy_pointcloud", branch
 
 ## Cargo Features
 
-The default features are `las`, `server`, `file_source`, `http_source` and `multi_threaded`. They cover most use cases. To pick a smaller set, set `default-features = false` and list the features you need:
+The default features are `las`, `server`, `file_source`, `http_source`, `multi_threaded` and `winit`. They cover most use cases. To pick a smaller set, set `default-features = false` and list the features you need:
 
 ```toml
 bevy_pointcloud = { git = "https://github.com/rlamarche/bevy_pointcloud", branch = "main", default-features = false, features = ["server", "file_source", "potree"] }
@@ -55,6 +55,7 @@ bevy_pointcloud = { git = "https://github.com/rlamarche/bevy_pointcloud", branch
 | `file_source` | Read data from the local filesystem (`async-fs`) |
 | `http_source` | Read data over HTTP (`ehttp`) |
 | `multi_threaded` | Enables Bevy's `multi_threaded` feature |
+| `winit` | Wakes Bevy's winit event loop when a chunk is loaded, for apps that render on demand (`bevy_winit`, with X11 support on Linux) |
 | `potree` | Potree loader (`potree` crate, async) |
 | `potree_fs` | Potree loader with filesystem support (`potree/fs`) |
 | `copc` | COPC loader (`copc-streaming`, `async-lock`) |

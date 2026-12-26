@@ -6,19 +6,25 @@ mod eviction;
 mod infos;
 mod octree_loader;
 mod resources;
+mod streaming_state;
 mod task;
 
-use std::sync::{Arc, PoisonError, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, OnceLock, PoisonError, RwLockReadGuard, RwLockWriteGuard,
+};
 
 use bevy::{
-    app::{Plugin, PostUpdate},
+    app::{Last, Plugin, PostUpdate},
     asset::{AssetEventSystems, AssetHandleProvider, AssetId, Assets, Handle},
     ecs::{error::BevyError, resource::Resource, schedule::IntoScheduleConfigs, world::FromWorld},
     log::{error, warn},
     platform::{collections::HashMap, sync::RwLock},
     prelude::{Deref, DerefMut},
     reflect::Reflect,
+    render::{Render, RenderApp, RenderSystems},
     tasks::IoTaskPool,
+    window::RequestRedraw,
 };
 use crossbeam_channel::{Receiver, Sender};
 use thiserror::Error;
@@ -35,6 +41,7 @@ pub use eviction::*;
 use infos::*;
 pub use octree_loader::*;
 pub use resources::*;
+pub use streaming_state::PointCloudStreamingState;
 pub use task::*;
 
 #[derive(Default)]
@@ -63,6 +70,9 @@ impl Plugin for PointCloudServerPlugin {
             .init_resource::<GpuUploadQueue>()
             .init_resource::<GpuEvictionQueue>()
             .init_resource::<CpuEvictionQueue>()
+            .init_resource::<PointCloudStreamingState>()
+            // Usually registered by `WindowPlugin`, which headless apps may not have.
+            .add_message::<RequestRedraw>()
             .configure_sets(
                 PostUpdate,
                 // TODO: after [`VisibilitySystems::CheckVisibility`] or before [`AssetEventSystems`]
@@ -94,7 +104,33 @@ impl Plugin for PointCloudServerPlugin {
                     process_point_cloud_load_tasks
                         .after(PointCloudVisibilitySystems::CheckLightVisibility),
                 ),
+            )
+            .add_systems(Last, streaming_state::update_streaming_state);
+    }
+
+    // Not in `build`: `WinitPlugin` and `RenderPlugin` may be added after this plugin.
+    fn finish(&self, app: &mut bevy::app::App) {
+        #[cfg(feature = "winit")]
+        {
+            use bevy::winit::{EventLoopProxyWrapper, WinitUserEvent};
+
+            let world = app.world();
+            if let Some(proxy) = world.get_resource::<EventLoopProxyWrapper>() {
+                let proxy = (**proxy).clone();
+                world.resource::<PointCloudServer>().set_waker(move || {
+                    // Fails only when the event loop is closed: the app is exiting.
+                    let _ = proxy.send_event(WinitUserEvent::WakeUp);
+                });
+            }
+        }
+
+        let server = app.world().resource::<PointCloudServer>().clone();
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.insert_resource(server).add_systems(
+                Render,
+                streaming_state::wake_while_pipelines_compile.in_set(RenderSystems::Cleanup),
             );
+        }
     }
 }
 
@@ -171,12 +207,29 @@ impl FromWorld for PointCloudServer {
                 handle_provider,
                 event_sender,
                 event_receiver,
+                waker: OnceLock::new(),
+                initial_loads: AtomicUsize::new(0),
             }),
         }
     }
 }
 
 impl PointCloudServer {
+    /// Sets the function called, from a loading task, each time a load ends: it must make the app
+    /// run a frame, which will consume the result.
+    ///
+    /// With the `winit` feature, this is done automatically for apps using Bevy's `WinitPlugin`.
+    /// Call it only with a custom runner that doesn't update the app continuously. Only the first
+    /// call has an effect.
+    pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        let _ = self.data.waker.set(Box::new(waker));
+    }
+
+    /// Number of point clouds whose metadata and initial hierarchy are still loading.
+    pub fn initial_loads_in_flight(&self) -> usize {
+        self.data.initial_loads.load(Ordering::Acquire)
+    }
+
     /// Load a point cloud lazily (point cloud content will be loaded on the fly when needed)
     pub fn load<L: OctreeLoader>(&self, source: L::Source) -> Handle<PointCloud> {
         self.load_with_settings::<L>(source, |_| {})
@@ -194,6 +247,7 @@ impl PointCloudServer {
         let owned_handle = handle.clone();
 
         let data = self.data.clone();
+        data.initial_loads.fetch_add(1, Ordering::AcqRel);
 
         let task = IoTaskPool::get().spawn(async move {
             if let Err(err) = data
@@ -202,6 +256,9 @@ impl PointCloudServer {
             {
                 error!("{}", err);
             }
+            data.initial_loads.fetch_sub(1, Ordering::AcqRel);
+            // A failure sends no event, but still changes the streaming state.
+            data.wake();
         });
 
         #[cfg(not(any(target_arch = "wasm32", not(feature = "multi_threaded"))))]
@@ -366,14 +423,27 @@ pub(crate) struct PointCloudServerData {
     pub(crate) handle_provider: AssetHandleProvider,
     pub(crate) event_sender: Sender<InternalPointCloudEvent>,
     pub(crate) event_receiver: Receiver<InternalPointCloudEvent>,
+    /// See [`PointCloudServer::set_waker`].
+    waker: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// See [`PointCloudServer::initial_loads_in_flight`].
+    initial_loads: AtomicUsize,
 }
 
 impl PointCloudServerData {
-    /// Sends an internal event to the main thread, logging a warning if the receiver was dropped.
+    /// Makes a reactive app run a frame.
+    fn wake(&self) {
+        if let Some(waker) = self.waker.get() {
+            waker();
+        }
+    }
+
+    /// Sends an internal event to the main thread and wakes it up, logging a warning if the
+    /// receiver was dropped.
     fn send_event(&self, event: InternalPointCloudEvent) {
         if self.event_sender.send(event).is_err() {
             warn!("Dropping internal point cloud event because receiver was closed");
         }
+        self.wake();
     }
 
     async fn load_internal<L: OctreeLoader>(

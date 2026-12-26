@@ -13,10 +13,18 @@ use bevy::{
 
 use crate::{ChildIndex, ChildrenMask, NodeId, PointCloud, PointCloudChunk, PointCloudNode};
 
+/// Level of detail of the octree point clouds seen by a camera, or by the shadow cascades of a
+/// directional light.
 #[derive(Clone, Debug, Component, Reflect)]
 pub struct PointCloudVisibilitySettings {
+    /// Minimum screen-space radius of a node, in pixels. `None`: no minimum.
     pub min_radius: Option<f32>,
+    /// Maximum number of points selected. `None`: no maximum.
+    ///
+    /// The default (1 million) suits small devices such as phones: raise it on desktop GPUs for
+    /// more detail.
     pub point_budget: Option<usize>,
+    /// Deepest octree level selected. `None`: no limit.
     pub max_depth: Option<u32>,
 }
 
@@ -24,7 +32,7 @@ impl Default for PointCloudVisibilitySettings {
     fn default() -> Self {
         Self {
             min_radius: Some(30.0),
-            point_budget: Some(10_000_000),
+            point_budget: Some(1_000_000),
             max_depth: None,
         }
     }

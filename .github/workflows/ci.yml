@@ -58,7 +58,8 @@ jobs:
       - run: cargo test --lib --features server,potree,copc
 
   # Headless rendering tests (`tests/`), on the Mesa software Vulkan driver (lavapipe): no GPU on
-  # the runners. The streaming test is skipped: its COPC file isn't versioned.
+  # the runners. The tests on real point clouds are skipped: their files aren't
+  # versioned.
   render-tests:
     runs-on: ubuntu-latest
     steps:
@@ -67,7 +68,7 @@ jobs:
       - run: sudo apt-get install --no-install-recommends -y mesa-vulkan-drivers
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --tests --features copc
+      - run: cargo test --tests --features copc,potree
         env:
           WGPU_BACKEND: vulkan
 
@@ -79,4 +80,14 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --lib --target wasm32-unknown-unknown --no-default-features --features las,http_source,potree,copc,webgl2
+      - run: cargo check --lib --target wasm32-unknown-unknown --no-default-features --features las,http_source,potree,copc,webgl2,winit
+      - run: cargo check --lib --target wasm32-unknown-unknown --no-default-features --features las,http_source,potree,copc,webgpu,winit
+
+  book:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.3,mdbook-mermaid@0.17.0
+      - run: mdbook build book

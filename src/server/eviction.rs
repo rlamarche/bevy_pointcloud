@@ -51,6 +51,7 @@ impl PointCloudCpuServerTotalSize {
 pub fn cleanup_loaders(
     server: Res<PointCloudServer>,
     mut server_point_clouds: ResMut<ServerPointClouds>,
+    mut load_tasks: ResMut<PointCloudLoadTasks>,
     mut events: MessageReader<AssetEvent<PointCloud>>,
 ) {
     let mut loaders = server.write_loaders();
@@ -58,6 +59,7 @@ pub fn cleanup_loaders(
         if let AssetEvent::Removed { id } = event {
             loaders.remove(id);
             server_point_clouds.ids.remove(id);
+            load_tasks.forget_failures(*id);
         }
     }
 }
@@ -377,6 +379,7 @@ pub(crate) fn load_evict_chunk_meshes(
                     .push(evict_key, Reverse(eviction_priority));
             }
             trace!("Not enough memory to load more chunks.");
+            gpu_upload_queue.blocked_by_budget = true;
             break;
         }
 
