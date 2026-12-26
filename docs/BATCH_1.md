@@ -7,21 +7,23 @@ batches can't regress. **No large refactor**: every item is local and can be rev
 Base: a new branch from `main` (e.g. `fix/batch-1`), with one commit per item and the roadmap ID in
 the commit message (`fix(B1): …`).
 
-## Progress (branch `fix/batch-1`)
+## Progress
+
+Merged in `main` (PR #23), except B2: moved to its own branch, `fix/b2-reactive`.
 
 | Item | State | Proof | Commit |
 |---|---|---|---|
-| F1 | done | `cargo hack check --each-feature --lib` (19/19) | `4d099c9` |
-| B1 | fixed: a light spawned after the cloud was drawn got its point cloud shadow one frame late (not visible at startup: frame 1 is black for everything) | `tests/shadows.rs::light_spawned_after_the_cloud_shadows_on_its_first_frame` | `5f139d7`, `c869022` + next |
-| B7 | done (regression from the Bevy 0.20 migration) | `tests/oit.rs` fails without the fix | `c52d5a8` |
-| B9 | done: 2 leaks fixed; the 3rd case (stale `ViewPointCloudBindGroups`) proven not to be a bug | `tests/leaks.rs` (21 → 1 entries after 20 cycles; replacement drawn; GPU state freed) | `67800f7` + next |
-| B10a | done | `tests/multipass.rs` (x-ray without multipass panicked) | `7f3a7a9` |
-| — | **new bug fixed**: under a tight GPU budget the cloud vanished up close (root GPU-evicted for a child) | `tests/streaming.rs` (2 and 4 MiB) | `c34d206` |
-| B4a | done, `load_colors` included | unit tests in `loader/las.rs` (normals at 12 extra bytes, alpha of colorless points, `load_colors`) | `04a5678` + next |
-| F3a | done | clippy `-D warnings` on all targets | `237341f` |
-| C1a | done | builds, clippy, tests; `viewer`, `ssao`, `shadow_cascades`, `transparency` start without errors | `0ed9805` |
-| F2 | workflow written, every command passes locally; **not run on GitHub yet** | — | `4667881` |
-| B2 | **todo** (separately: heavier) | — | — |
+| F1 | done | `cargo hack check --each-feature --lib` (19/19) | `3eb9189` |
+| B1 | fixed: a light spawned after the cloud was drawn got its point cloud shadow one frame late (not visible at startup: frame 1 is black for everything) | `tests/shadows.rs::light_spawned_after_the_cloud_shadows_on_its_first_frame` | `86e5432`, `75caa21` + next |
+| B7 | done (regression from the Bevy 0.20 migration) | `tests/oit.rs` fails without the fix | `85b3148` |
+| B9 | done: 2 leaks fixed; the 3rd case (stale `ViewPointCloudBindGroups`) proven not to be a bug | `tests/leaks.rs` (21 → 1 entries after 20 cycles; replacement drawn; GPU state freed) | `d0034e6` + next |
+| B10a | done | `tests/multipass.rs` (x-ray without multipass panicked) | `44befce` |
+| — | **new bug fixed**: under a tight GPU budget the cloud vanished up close (root GPU-evicted for a child) | `tests/streaming.rs` (2 and 4 MiB) | `3af6147` |
+| B4a | done, `load_colors` included | unit tests in `loader/las.rs` (normals at 12 extra bytes, alpha of colorless points, `load_colors`) | `7e12471` + next |
+| F3a | done | clippy `-D warnings` on all targets | `92d694c` |
+| C1a | done | builds, clippy, tests; `viewer`, `ssao`, `shadow_cascades`, `transparency` start without errors | `be0eb0a` |
+| F2 | done: the 6 jobs are green on GitHub. Left: webgpu wasm check, `mdbook build`, README toolchain note | PR #23 checks | `0a776bd` |
+| B2 | done: finished loads wake the event loop, redraws are requested only while a frame can make progress; failed loads are retried with a growing delay | `tests/reactive.rs`; `desktop_reactive`: complete and drawn after about 20 frames without input, then only the 5 s tick of `desktop_app` | `fix/b2-reactive` |
 
 Wasm: the lib checks for `wasm32-unknown-unknown` (webgl2, stable); the full wasm build of the
 viewer (`build_wasm.sh`) is not tested yet.

@@ -379,6 +379,7 @@ pub(crate) fn load_evict_chunk_meshes(
                     .push(evict_key, Reverse(eviction_priority));
             }
             trace!("Not enough memory to load more chunks.");
+            gpu_upload_queue.blocked_by_budget = true;
             break;
         }
 

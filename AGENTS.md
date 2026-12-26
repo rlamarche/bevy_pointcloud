@@ -6,6 +6,7 @@
 - `src/server/task.rs` — load-task priority queues, chunk decode dispatch, `ChunkLoaded` event handling.
 - `src/server/resources.rs` — `GpuUploadQueue`/`GpuEvictionQueue`/`CpuEvictionQueue` priority queues.
 - `src/server/eviction.rs` — `PointCloudServerTotalSize`/`PointCloudCpuServerTotalSize`, `cleanup_loaders`.
+- `src/server/streaming_state.rs` — `PointCloudStreamingState`, redraw requests for reactive (desktop) apps.
 - `src/server/octree_loader/` — `OctreeLoader` trait, hierarchy builder (off-thread `SlotMap`).
 - `src/server/byte_source/` — `ByteSource` trait; `FileSource`/`HttpSource` async range reads.
 - `src/point_cloud/mod.rs` — `PointCloud`/`PointCloudChunk` asset definitions.
@@ -36,6 +37,8 @@
 - `PointCloudLoadTasks` heaps are fully cleared (`clear_point_cloud_load_tasks`) and rebuilt every
   frame by the camera pass then the directional light cascade pass (priorities are view-dependent)
   — not tracked incrementally. `process_point_cloud_load_tasks` runs after both passes.
+- Redraws are requested only when a frame can make progress: a non-empty queue blocked by a budget
+  must not request any, or a reactive app never goes idle. Finished loads wake the app (`send_event`).
 - Camera and light visibility are both split in two: a traversal (`check_*`, queues loads) then an
   `update_*` pass resolving chunk entities/meshes (`resolve_visible_chunks`). The server's
   upload/eviction queues consume the union of camera and cascade visible nodes.

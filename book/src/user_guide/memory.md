@@ -54,3 +54,17 @@ fn main() {
 ```
 
 The settings are also a public `Resource` (`ResMut<PointCloudServerSettings>`) if you need to change them later, but the clamp only runs at plugin build time, so keep `max_cpu_size >= max_size` yourself in that case.
+
+## Rendering on demand
+
+Apps using `WinitSettings::desktop_app()` only run a frame on input. The server makes streaming work there without any setup (default `winit` feature):
+
+- a loading task wakes the event loop when it ends;
+- redraws are requested while a frame can make progress (chunks to upload, chunks about to be evictable), then stop. A view that doesn't fit in the budgets doesn't keep the app busy;
+- the app is also kept awake while render pipelines compile in the background, so a loaded cloud is always drawn.
+
+With a custom runner, call `PointCloudServer::set_waker` with a function that makes your app run a frame, and handle Bevy's `RequestRedraw` messages.
+
+The `PointCloudStreamingState` resource tells what is going on, for instance to show a loading indicator: `is_idle()`, `loads_in_flight`, `pending_loads`, `pending_uploads` and `blocked_by_budget`.
+
+A hierarchy or a chunk that fails to load is retried after a delay: 0.5 s, doubled at each failure up to 30 s. The retry doesn't request a frame: in a reactive app, it waits for the next one.

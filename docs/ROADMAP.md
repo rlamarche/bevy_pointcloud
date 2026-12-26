@@ -58,13 +58,12 @@ A1–A3 touch every file: do them **last** in 0.1, alone.
   rustfmt options, run `cargo +nightly fmt` in CI and build on stable.
 - **Acceptance.** CI green on `main`; toolchain choice documented in README.
 
-> **Status: workflow written, not run yet** (`fix/batch-1`, `.github/workflows/ci.yml`). Jobs: fmt,
-> clippy `-D warnings` (all targets, `potree,copc`), `cargo hack check --each-feature --lib`, lib
-> tests, headless render tests (`tests/`) on Mesa lavapipe, wasm32 check (webgl2). Every command
-> passes locally; the render-tests job is the uncertain one (software Vulkan). **Toolchain: stable.**
+> **Status: CI green on GitHub** (PR #23, `.github/workflows/ci.yml`). Jobs: fmt, clippy
+> `-D warnings` (all targets, `potree,copc`), `cargo hack check --each-feature --lib`, lib tests,
+> headless render tests (`tests/`) on Mesa lavapipe, wasm32 check (webgl2). **Toolchain: stable.**
 > `rust-toolchain.toml` was dropped and the nightly-only rustfmt options are commented out (stable
 > `cargo fmt` changes nothing). `tests/streaming.rs` skips when its unversioned COPC file is
-> missing. Remaining: see it green on GitHub, webgpu wasm check, `mdbook build`, README note.
+> missing. Remaining: webgpu wasm check, `mdbook build`, README note.
 
 ### F3 · Hygiene sweep — P1 · 0.1
 - **Problem.** About 10 clippy warnings in `examples/common` (clone on Copy, `#[allow]`, redundant
@@ -174,6 +173,13 @@ Needs a GPU runner, so make it an opt-in CI job.
   shadows show up within 2 frames. Add a render-world unit test if feasible.
 
 ### B2 · Reactive (desktop) mode stalls streaming — P0 · 0.1
+> **Status: fixed** (`src/server/streaming_state.rs`, `tests/reactive.rs`,
+> `examples/desktop_reactive.rs`). Two differences with the proposal below. Redraws are **not**
+> requested while the upload queue is merely non-empty: with a full GPU budget it stays so forever, and
+> the app would never go idle; they are when the arbitration can change (new demand, or chunks still
+> in their eviction grace period). And failed loads, which were retried every frame, now wait
+> (0.5 s, doubled up to 30 s).
+
 - **Problem.** Nothing requests redraws. Async results sit in the crossbeam channel
   (`src/server/mod.rs:174,380-384`) until a frame drains them (`src/server/task.rs:187`); new loads,
   uploads (`src/server/eviction.rs:259-269`) and render-asset preparation all need frames. Under

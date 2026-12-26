@@ -79,4 +79,4 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --lib --target wasm32-unknown-unknown --no-default-features --features las,http_source,potree,copc,webgl2
+      - run: cargo check --lib --target wasm32-unknown-unknown --no-default-features --features las,http_source,potree,copc,webgl2,winit
