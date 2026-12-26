@@ -9,6 +9,11 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+#[cfg(feature = "server")]
+use std::time::Duration;
+
+#[cfg(feature = "server")]
+use bevy::platform::time::Instant;
 use bevy::{
     asset::AssetId,
     ecs::{component::Component, resource::Resource, schedule::SystemSet},
@@ -34,6 +39,58 @@ pub struct PointCloudLoadTasks {
     /// Maps an in-flight chunk load to the screen-space weight that motivated it, so the decoded
     /// chunk can be tracked for eviction before any visibility pass has seen it.
     pub(crate) chunk_in_flight: HashMap<PointCloudNodeKey, OrderedFloat<f32>>,
+    /// Nodes whose last load (hierarchy or chunk) failed.
+    #[cfg(feature = "server")]
+    failures: HashMap<PointCloudNodeKey, LoadFailure>,
+}
+
+/// Failed loads of a node since its last successful one.
+#[cfg(feature = "server")]
+struct LoadFailure {
+    count: u32,
+    /// The load isn't retried before. Not based on `Time<Real>`, which lags one frame behind: this
+    /// can be seconds in an app rendering on demand.
+    retry_at: Instant,
+}
+
+/// Delay before retrying a load that failed once; doubled at each new failure.
+#[cfg(feature = "server")]
+const FIRST_RETRY_DELAY: Duration = Duration::from_millis(500);
+#[cfg(feature = "server")]
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+#[cfg(feature = "server")]
+impl PointCloudLoadTasks {
+    /// Delays the next load of `key`, which would otherwise be retried at the very next frame, over
+    /// and over. Returns the delay.
+    pub(crate) fn record_failure(&mut self, key: PointCloudNodeKey, now: Instant) -> Duration {
+        let failure = self.failures.entry(key).or_insert(LoadFailure {
+            count: 0,
+            retry_at: now,
+        });
+        let delay = FIRST_RETRY_DELAY
+            .saturating_mul(2u32.saturating_pow(failure.count))
+            .min(MAX_RETRY_DELAY);
+        failure.count = failure.count.saturating_add(1);
+        failure.retry_at = now + delay;
+        delay
+    }
+
+    pub(crate) fn record_success(&mut self, key: &PointCloudNodeKey) {
+        self.failures.remove(key);
+    }
+
+    /// Whether `key` failed to load too recently to be retried.
+    pub(crate) fn is_waiting_for_retry(&self, key: &PointCloudNodeKey, now: Instant) -> bool {
+        self.failures
+            .get(key)
+            .is_some_and(|failure| now < failure.retry_at)
+    }
+
+    /// Forgets the failed loads of a removed point cloud.
+    pub(crate) fn forget_failures(&mut self, id: AssetId<PointCloud>) {
+        self.failures.retain(|key, _| key.id != id);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +113,11 @@ impl PointCloudLoadTasks {
     /// Number of chunk loads requested this frame and not started yet.
     pub fn pending_chunk_loads(&self) -> usize {
         self.chunk_heap.len()
+    }
+
+    /// Number of hierarchy loads requested this frame and not started yet.
+    pub fn pending_hierarchy_loads(&self) -> usize {
+        self.hierarchy_heap.len()
     }
 
     /// Clear all pending load tasks, must be called every time the visibility check is done.
@@ -160,5 +222,42 @@ impl PartialOrd<Self> for WeightedPointCloudLoadTask {
 impl Ord for WeightedPointCloudLoadTask {
     fn cmp(&self, other: &Self) -> Ordering {
         self.1.cmp(&other.1)
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_loads_are_retried_later_and_later() {
+        let mut tasks = PointCloudLoadTasks::default();
+        let key = PointCloudNodeKey {
+            id: AssetId::default(),
+            node_id: NodeId::default(),
+        };
+        let now = Instant::now();
+        assert!(!tasks.is_waiting_for_retry(&key, now));
+
+        assert_eq!(
+            tasks.record_failure(key.clone(), now),
+            Duration::from_millis(500)
+        );
+        assert!(tasks.is_waiting_for_retry(&key, now + Duration::from_millis(499)));
+        assert!(!tasks.is_waiting_for_retry(&key, now + Duration::from_millis(500)));
+
+        assert_eq!(
+            tasks.record_failure(key.clone(), now),
+            Duration::from_secs(1)
+        );
+        for _ in 0..100 {
+            tasks.record_failure(key.clone(), now);
+        }
+        assert_eq!(tasks.record_failure(key.clone(), now), MAX_RETRY_DELAY);
+
+        tasks.record_success(&key);
+        assert_eq!(tasks.record_failure(key.clone(), now), FIRST_RETRY_DELAY);
+        tasks.forget_failures(key.id);
+        assert!(!tasks.is_waiting_for_retry(&key, now));
     }
 }
