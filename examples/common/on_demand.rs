@@ -4,6 +4,7 @@
 //! rest of an example needs: inputs, camera smoothing, sun animation.
 
 use bevy::{
+    ecs::entity::EntityHashMap,
     prelude::*,
     window::{RequestRedraw, WindowEvent},
     winit::WinitSettings,
@@ -48,10 +49,11 @@ fn apply_render_on_demand(on_demand: Res<RenderOnDemand>, mut settings: ResMut<W
 fn request_frames(
     mut window_events: MessageReader<WindowEvent>,
     new_bounds: Query<(), Added<bevy::camera::primitives::Aabb>>,
-    cameras: Query<&PanOrbitCamera>,
+    cameras: Query<(Entity, &PanOrbitCamera)>,
     day_cycle: Option<Res<DayCycle>>,
     time: Res<Time<Real>>,
     mut settle_frames: Local<u8>,
+    mut previous_poses: Local<EntityHashMap<CameraPose>>,
     mut redraw: MessageWriter<RequestRedraw>,
 ) {
     // Redraw requests are window events too: counting them would never stop.
@@ -64,9 +66,15 @@ fn request_frames(
         *settle_frames = SETTLE_FRAMES;
     }
 
+    let mut camera_moving = false;
+    for (entity, camera) in &cameras {
+        let previous = previous_poses.insert(entity, pose(camera));
+        camera_moving |= is_moving(camera, previous.as_ref());
+    }
+
     if *settle_frames > 0
         || time.elapsed_secs() < STARTUP_SECONDS
-        || cameras.iter().any(is_moving)
+        || camera_moving
         || day_cycle.is_some_and(|day_cycle| day_cycle.active)
     {
         redraw.write(RequestRedraw);
@@ -74,11 +82,29 @@ fn request_frames(
     *settle_frames = settle_frames.saturating_sub(1);
 }
 
-/// Whether the smoothed camera has not reached its target yet (it snaps to it when close).
-fn is_moving(camera: &PanOrbitCamera) -> bool {
+/// Distance to its target under which the camera is considered arrived (the one under which
+/// `bevy_panorbit_camera` snaps to the target).
+const CAMERA_EPSILON: f32 = 0.001;
+
+/// Yaw, pitch, radius and focus of a [`PanOrbitCamera`].
+type CameraPose = (Option<f32>, Option<f32>, Option<f32>, Vec3);
+
+fn pose(camera: &PanOrbitCamera) -> CameraPose {
+    (camera.yaw, camera.pitch, camera.radius, camera.focus)
+}
+
+/// Whether the smoothed camera is still going to its target.
+///
+/// It may never reach it exactly: the camera snaps to the target yaw, pitch and radius, but only to
+/// the X coordinate of the target focus: with a steady frame rate, rounding can stop the others just
+/// before it. So it has also arrived when it is close enough, or when it doesn't move anymore.
+fn is_moving(camera: &PanOrbitCamera, previous: Option<&CameraPose>) -> bool {
+    let is_away =
+        |value: Option<f32>, target: f32| value.is_none_or(|v| (v - target).abs() > CAMERA_EPSILON);
     camera.force_update
-        || camera.yaw != Some(camera.target_yaw)
-        || camera.pitch != Some(camera.target_pitch)
-        || camera.radius != Some(camera.target_radius)
-        || camera.focus != camera.target_focus
+        || previous != Some(&pose(camera))
+            && (is_away(camera.yaw, camera.target_yaw)
+                || is_away(camera.pitch, camera.target_pitch)
+                || is_away(camera.radius, camera.target_radius)
+                || camera.focus.distance(camera.target_focus) > CAMERA_EPSILON)
 }

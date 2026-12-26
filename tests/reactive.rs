@@ -446,6 +446,8 @@ mod deep_octree {
     use super::*;
 
     const MIB: usize = 1024 * 1024;
+    /// Enough points to exceed the small memory budgets.
+    const MANY_POINTS: Option<usize> = Some(10_000_000);
 
     fn cloud_path() -> Option<PathBuf> {
         let path = std::env::var_os("REACTIVE_CLOUD")
@@ -486,7 +488,12 @@ mod deep_octree {
 
     /// Moves closer and closer, then back. At each step, the app must go to sleep by itself, and
     /// not too early: rendering continuously afterwards must not change anything.
-    fn fly_through(name: &str, settings: PointCloudServerSettings, expect_blocked: bool) {
+    fn fly_through(
+        name: &str,
+        settings: PointCloudServerSettings,
+        point_budget: Option<usize>,
+        expect_blocked: bool,
+    ) {
         let Some(path) = cloud_path() else {
             return;
         };
@@ -501,9 +508,8 @@ mod deep_octree {
                 }
             },
             settings,
-            // Enough points to exceed the small memory budgets.
             PointCloudVisibilitySettings {
-                point_budget: Some(10_000_000),
+                point_budget,
                 ..default()
             },
             1024,
@@ -580,7 +586,14 @@ mod deep_octree {
 
     #[test]
     fn large_budgets() {
-        fly_through("large", default(), false);
+        fly_through("large", default(), MANY_POINTS, false);
+    }
+
+    /// The point budget is what limits the visible nodes.
+    #[test]
+    fn default_point_budget() {
+        let point_budget = PointCloudVisibilitySettings::default().point_budget;
+        fly_through("default", default(), point_budget, false);
     }
 
     #[test]
@@ -589,7 +602,7 @@ mod deep_octree {
             max_size: 16 * MIB,
             ..default()
         };
-        fly_through("small GPU", settings, true);
+        fly_through("small GPU", settings, MANY_POINTS, true);
     }
 
     #[test]
@@ -599,6 +612,6 @@ mod deep_octree {
             max_cpu_size: 24 * MIB,
             ..default()
         };
-        fly_through("small CPU", settings, true);
+        fly_through("small CPU", settings, MANY_POINTS, true);
     }
 }
