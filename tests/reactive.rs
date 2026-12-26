@@ -501,7 +501,11 @@ mod deep_octree {
                 }
             },
             settings,
-            default(),
+            // Enough points to exceed the small memory budgets.
+            PointCloudVisibilitySettings {
+                point_budget: Some(10_000_000),
+                ..default()
+            },
             1024,
         );
         reactive.pump(STARTUP_FRAMES);

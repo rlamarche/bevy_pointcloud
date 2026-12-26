@@ -339,11 +339,7 @@ fn setup(
         Camera3d::default(),
         Transform::from_xyz(20.0, 20.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
         PanOrbitCamera::default(),
-        PointCloudVisibilitySettings {
-            min_radius: Some(30.0),
-            point_budget: Some(10_000_000),
-            ..default()
-        },
+        PointCloudVisibilitySettings::default(),
         PointCloudViewSettings {
             render_modes: RenderModes::all(),
             edl_enabled: true,

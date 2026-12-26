@@ -21,7 +21,7 @@ This component is attached to the **camera** (it is a required component of `Cam
 | Field | Type | Default | Effect |
 |---|---|---|---|
 | `min_radius` | `Option<f32>` | `Some(30.0)` | Minimum on-screen pixel radius for a node (except the root) to be shown. Lower values give more detail, at a higher cost. `None` disables the filter. |
-| `point_budget` | `Option<usize>` | `Some(10_000_000)` | Maximum number of points selected per view. `None` means unlimited (still bounded by the node cap). |
+| `point_budget` | `Option<usize>` | `Some(1_000_000)` | Maximum number of points selected per view. The default suits small devices (phones); raise it on desktop GPUs, up to 10 million or more. `None` means unlimited (still bounded by the node cap). |
 | `max_depth` | `Option<u32>` | `None` | Deepest octree level that may be shown. `None` means no limit. |
 
 ```rust,ignore

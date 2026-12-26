@@ -66,11 +66,7 @@ fn setup(
         view_transform(View::Top),
         // No tonemapping: keep the raw colors of the points.
         Tonemapping::None,
-        PointCloudVisibilitySettings {
-            min_radius: Some(30.0),
-            point_budget: Some(10_000_000),
-            ..default()
-        },
+        PointCloudVisibilitySettings::default(),
         PanCamera::default(),
     ));
 
